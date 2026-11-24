@@ -75,6 +75,8 @@ class PyTom:
         }
         if defocus := batch.get('defocus', None):
             extraArgs['--defocus'] = defocus
+        if tomoMask := batch.get('tomogram_mask', None):
+            extraArgs['--tomogram-mask'] = batch.link(tomoMask, absolute=True)
 
         args.update(extraArgs)
 

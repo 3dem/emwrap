@@ -19,6 +19,42 @@
                             "help": "STAR file with input tomograms"
                         },
                         {
+                            "name": "tomogram_masks",
+                            "label": "Tomogram masks:",
+                            "paramClass": "EnumParam",
+                            "choices": {
+                                "0": "None (search the whole tomograms)",
+                                "1": "The masks of the input tomograms",
+                                "2": "The masks of a tomograms set (emw-apply-mask)",
+                                "3": "A folder of MRC files"
+                            },
+                            "default": "0",
+                            "help": "Search only inside a mask of each tomogram (--tomogram-mask): pytom-match-pick skips the subvolumes with no voxel > 0 in the mask, and extracts the particles only where it is > 0.\n\n*The masks of the input tomograms*: the input is the tomograms.star of an emw-apply-mask job (its emwTomoMask column, the selection masks on the tomogram grid, 1 = search).\n*The masks of a tomograms set*: the same masks, from the tomograms.star of an emw-apply-mask job that is not the input (e.g. the input are other tomograms with the same names and size).\n*A folder of MRC files*: one mask per tomogram, matched by name as in emw-apply-mask, already on the tomogram grid (same size; > 0 = search). Masks at another pixel size, box or orientation: make them with emw-apply-mask first (rescale, crop, flip, threshold).\n\nA tomogram without a mask is searched whole. A mask that is not the size of its tomogram is an error (that tomogram fails)."
+                        },
+                        {
+                            "name": "tomogram_masks_set",
+                            "label": "Tomograms with masks:",
+                            "paramClass": "PathParam",
+                            "pointerClass": "Tomograms",
+                            "condition": "tomogram_masks == 2",
+                            "help": "tomograms.star of an emw-apply-mask job (with the emwTomoMask column)."
+                        },
+                        {
+                            "name": "tomogram_masks_folder",
+                            "label": "Masks folder:",
+                            "paramClass": "PathParam",
+                            "condition": "tomogram_masks == 3",
+                            "help": "Folder with the masks (.mrc, .rec or .map), one per tomogram, on the tomogram grid. Use the browse button to select it."
+                        },
+                        {
+                            "name": "tomogram_masks_pattern",
+                            "label": "Mask name pattern:",
+                            "paramClass": "StringParam",
+                            "condition": "tomogram_masks == 3",
+                            "allowsEmpty": true,
+                            "help": "Optional file name pattern with {tomo} for the tomogram name, and the wildcards * and ? (e.g. rec_{tomo}_mask.mrc). Empty: a file belongs to the tomogram whose name it contains as a whole word (see emw-apply-mask)."
+                        },
+                        {
                             "name": "pytom.template",
                             "label": "Template volume (MRC)",
                             "paramClass": "PathParam",
