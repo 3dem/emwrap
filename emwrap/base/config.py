@@ -80,6 +80,11 @@ class ProcessingConfig:
             "label": "EMwrap Coordinates Compare",
             "output": "EMwrap"
         },
+        "emw-apply-mask": {
+            "launcher": "emwrap.base.apply_mask",
+            "label": "EMwrap Apply Mask",
+            "output": "EMwrap"
+        },
         "emw-geometry-mask": {
             "launcher": "emwrap.base.geometry_mask",
             "label": "EMwrap Geometry Mask",
