@@ -1,0 +1,83 @@
+{
+    "name": "emw-mask-draw",
+    "label": "EMwrap Mask Draw",
+    "help": "Draw one mask per tomogram (e.g. the nuclear region) with contours, from scratch or correcting the existing masks of the input (e.g. the predictions of emw-mask-predict). Open the *Draw tomogram masks* wizard: each tomogram is shown with its input mask; draw closed contours on a few Z slices (the mask between them is interpolated) and the lower and upper borders of the lamella as straight lines on Y or X slices. The wizard only draws: the masks are computed when the job runs, in parallel.\n\nOutput:\n*tomograms.star* (Tomograms): the input tomograms with the emwTomoMask column, the drawn masks (masks/<tomoName>.mrc, int8 on the tomogram grid, 1 = mask) and the input masks of the other tomograms: for emw-apply-mask ('The masks of a tomograms set' or of the input), emw-pytom / emw-pytme (Apply mask), the tomogram viewer (Mask button) and emw-mask-train (to train with the corrected masks).\n*drawn.json*: per drawn tomogram, its mode, contours, slab and the fraction of the tomogram in the mask.",
+    "wizards": [
+        {
+            "id": "mask_draw",
+            "label": "Draw tomogram masks",
+            "adaptor": "emwrap.base.wizards.MaskDrawAdaptor",
+            "params": [
+                "drawings"
+            ]
+        }
+    ],
+    "sections": [
+        {
+            "label": "Input",
+            "params": [
+                {
+                    "name": "input_tomograms",
+                    "label": "Input tomograms:",
+                    "paramClass": "PathParam",
+                    "pointerClass": "Tomograms",
+                    "help": "tomograms.star of the tomograms to draw (e.g. the output of emw-mask-predict or emw-apply-mask, with the masks to correct). The flags of emw-mask-predict (its confidence.json) are shown in the wizard."
+                },
+                {
+                    "name": "keep_others",
+                    "label": "Keep the masks of the tomograms not drawn?",
+                    "paramClass": "BooleanParam",
+                    "default": true,
+                    "help": "Yes: the tomograms not drawn keep their input mask (emwTomoMask). No: only the drawn tomograms have a mask in the output (e.g. a set of corrected masks to train with)."
+                },
+                {
+                    "label": "Drawings",
+                    "paramClass": "Group",
+                    "params": [
+                        {
+                            "name": "drawings",
+                            "label": "Drawings",
+                            "paramClass": "TableParam",
+                            "help": "One row per drawn tomogram, filled by the *Draw tomogram masks* wizard.\n\n*Mode*: how the contours make the mask: *draw* (the region of the contours, replacing the input mask), *add* (the input mask plus the region), *subtract* (the input mask without the region), *keep* (the input mask, e.g. only cut to the borders) or *none* (no mask).\n*Borders*: the lower and upper borders of the lamella, straight lines on Y or X slices: 'low y515: x,z x,z; high x500: z,y z,y'. The lines of a border make a plane (least squares through their ends), so a tilted lamella can be followed; the mask is between the two planes.\n*Contours*: closed polygons on slices of the tomogram, in voxels of the section: 'z240: x,y x,y x,y; y515: x,z ...; x100: z,y ...'. Between two contours of the same axis the shape is interpolated (signed distance to the edges, linear along the axis); beyond the first and last ones it is that of the nearest one, to the borders. With contours on several axes, the mask is where all of them are (each view bounds the shape).",
+                            "params": [
+                                {
+                                    "name": "tomo",
+                                    "label": "Tomogram",
+                                    "paramClass": "StringParam"
+                                },
+                                {
+                                    "name": "mode",
+                                    "label": "Mode",
+                                    "paramClass": "StringParam",
+                                    "help": "draw, add, subtract, keep or none"
+                                },
+                                {
+                                    "name": "borders",
+                                    "label": "Borders",
+                                    "paramClass": "StringParam"
+                                },
+                                {
+                                    "name": "contours",
+                                    "label": "Contours",
+                                    "paramClass": "StringParam"
+                                }
+                            ]
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "label": "Compute",
+            "params": [
+                {
+                    "name": "cpus",
+                    "label": "Processes:",
+                    "paramClass": "IntParam",
+                    "default": 8,
+                    "help": "Processes drawing the masks, also the CPUs reserved in the queue. Each one draws a chunk of Z slices of a tomogram (so one tomogram also uses all of them) and needs about 3 times the size of its chunk in memory (e.g. 300 MB for 125 slices of 998 x 998)."
+                }
+            ]
+        }
+    ]
+}

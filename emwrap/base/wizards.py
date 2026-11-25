@@ -744,3 +744,167 @@ class GeometryMaskAdaptor(WizardAdaptor):
 
     def fromWizard(self, outputs, params):
         return {'shapes': outputs['shapes'], 'soft_edge': outputs['soft_edge']}
+
+
+_HEADERS = {}  # {(path, mtime): (dims, angpix)} of the tomograms read
+
+
+def _tomogram_header(path):
+    """ read_volume_header of a tomogram, cached by file and time (the
+    wizard reads them on every request). """
+    key = (path, os.stat(path).st_mtime_ns)
+    if key not in _HEADERS:
+        _HEADERS[key] = read_volume_header(path)
+    return _HEADERS[key]
+
+
+def _read_confidence(folder):
+    """ {tomoName: confidence} of the confidence.json of emw-mask-predict in
+    folder, or {}. """
+    import json
+    path = os.path.join(folder, 'confidence.json')
+    try:
+        with open(path) as f:
+            return {c['tomo']: c for c in json.load(f) if isinstance(c, dict) and 'tomo' in c}
+    except (OSError, ValueError):
+        return {}
+
+
+class MaskDrawWizard(Wizard):
+    """ Draw or correct one mask per tomogram with contours (see
+    emwrap.base.mask_draw): the tomograms of the input set, each one shown
+    in emflow's VolumeViewer with its input mask; the user draws contours on
+    Z slices and the borders of the lamella (lines on Y or X slices). The wizard only draws and
+    checks the drawings: the masks are computed by the job (in parallel).
+
+    Inputs (from the adaptor):
+        tomograms: tomograms.star (required), e.g. of emw-mask-predict
+        drawings: the rows of the drawings table (mask_draw.COLUMNS)
+
+    Data: tomograms, in the order of the set, each one with 'kind':
+        'tomogram' (the host adds the request of its viewer pane, 'pane'),
+        name, path, mask (input mask or None), dimensions, angpix, and
+        flag / confidence of emw-mask-predict (its confidence.json next to
+        the input, if any).
+    Outputs (from the UI): drawings, {tomoName: {mode,
+        contours: [{axis, index, points}], borders: [{side, axis, index,
+        points}]}}.
+    """
+    ui = 'MaskDrawWizard'
+    label = 'Draw tomogram masks'
+
+    def _tomograms(self, starPath):
+        from .mask_draw import tomogram_rows, _Row
+
+        rows, masks = tomogram_rows(starPath)
+        confidence = _read_confidence(os.path.dirname(starPath))
+        tomograms, warnings = [], []
+        for r in rows:
+            name = r['rlnTomoName']
+            try:
+                tomo = RelionStar.getTomogram(r)
+            except ValueError:
+                warnings.append(f"{name}: no tomogram in the set, it is not shown.")
+                continue
+            full = self.join(tomo)
+            if not os.path.exists(full):
+                warnings.append(f"{name}: the tomogram was not found ({tomo}), it is not shown.")
+                continue
+            dims, headerAngpix = _tomogram_header(full)
+            mask = masks.get(name)
+            if mask and not os.path.exists(self.join(mask)):
+                warnings.append(f"{name}: the input mask was not found ({mask}).")
+                mask = None
+            c = confidence.get(name)
+            tomograms.append({
+                'kind': 'tomogram', 'name': name, 'path': tomo, 'mask': mask,
+                'dimensions': dims,
+                'angpix': RelionStar.getTomoPixelSize(_Row(r)) or headerAngpix,
+                'flag': c.get('flag') if c else None,
+                'confidence': c})
+        return tomograms, warnings
+
+    def prepare(self, inputs):
+        from .mask_draw import parse_drawing
+
+        if not inputs.get('tomograms'):
+            raise WizardError("Select the input tomograms before opening the wizard.")
+        star = self.join(inputs['tomograms'])
+        if not os.path.exists(star):
+            raise WizardError(f"The input tomograms were not found: {inputs['tomograms']}")
+        tomograms, warnings = self._tomograms(star)
+        if not tomograms:
+            raise WizardError("The input set has no tomograms to show.")
+        byName = {t['name']: t for t in tomograms}
+        drawings = {}
+        for row in inputs.get('drawings') or []:
+            name = str(row.get('tomo') or '').strip()
+            if name not in byName:
+                warnings.append(f"The drawing of {name or '(no name)'} is left out: "
+                                f"not a tomogram of the input.")
+                continue
+            try:
+                d = parse_drawing(row, byName[name]['dimensions'])
+            except ValueError as e:
+                warnings += e.args[0] + [f"The drawing of {name} is left out."]
+                continue
+            drawings[name] = {'mode': d['mode'], 'contours': d['contours'],
+                              'borders': d['borders']}
+        return {'inputs': {'drawings': drawings},
+                'data': {'tomograms': tomograms},
+                'warnings': warnings}
+
+    def _drawing(self, t, values):
+        """ The validated drawing of tomogram t (an item of the data), None
+        if it changes nothing (the input mask as it is). """
+        from .mask_draw import parse_drawing, BASE_MODES
+        try:
+            d = parse_drawing(dict(values or {}, tomo=t['name']), t['dimensions'])
+        except ValueError as e:
+            raise WizardError(e.args[0])
+        if d['mode'] == 'keep' and not d['borders']:
+            return None
+        if d['mode'] in BASE_MODES and not t['mask']:
+            raise WizardError(f"{t['name']}: mode '{d['mode']}' needs an input mask, "
+                              f"the tomogram has none.")
+        return d
+
+    def finalize(self, outputs, prepared):
+        from .mask_draw import drawing_row
+
+        drawings = outputs.get('drawings') or {}
+        rows, errors = [], []
+        for t in prepared['data']['tomograms']:
+            values = drawings.get(t['name'])
+            if not values:
+                continue
+            try:
+                d = self._drawing(t, values)
+            except WizardError as e:
+                errors += e.args[0] if isinstance(e.args[0], list) else [str(e)]
+                continue
+            if d is not None:
+                rows.append(drawing_row(t['name'], d))
+        if errors:
+            raise WizardError(errors)
+        return {'outputs': {'drawings': rows},
+                'warnings': [] if rows else ["No tomogram was drawn."]}
+
+
+class MaskDrawAdaptor(WizardAdaptor):
+    """ emw-mask-draw <-> MaskDrawWizard. The drawings are the rows of the
+    'drawings' TableParam (a JSON list in the form values). """
+    wizard = MaskDrawWizard
+
+    def toWizard(self, params):
+        from .mask_draw import read_drawings
+        try:
+            drawings = read_drawings(params.get('drawings'))
+        except ValueError:
+            self.warnings.append("The drawings of the form are not valid, starting "
+                                 "without them.")
+            drawings = []
+        return {'tomograms': params.get('input_tomograms'), 'drawings': drawings}
+
+    def fromWizard(self, outputs, params):
+        return {'drawings': outputs['drawings']}

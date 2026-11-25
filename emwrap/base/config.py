@@ -95,6 +95,11 @@ class ProcessingConfig:
             "label": "EMwrap Mask Predict",
             "output": "EMwrap"
         },
+        "emw-mask-draw": {
+            "launcher": "emwrap.base.mask_draw",
+            "label": "EMwrap Mask Draw",
+            "output": "EMwrap"
+        },
         "emw-geometry-mask": {
             "launcher": "emwrap.base.geometry_mask",
             "label": "EMwrap Geometry Mask",
