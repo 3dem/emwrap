@@ -412,6 +412,7 @@ class PickingPipeline(ProcessingPipeline):
             'rlnCoordinatesMetadata': coordsStar,
             'rlnParticleNumber': len(t)
         })
+        self._setOutputMask(batch, rowDict)
 
         # The particles are written before registering the tomogram, the
         # tomogram is only considered picked after it is in the output
@@ -452,6 +453,9 @@ class PickingPipeline(ProcessingPipeline):
                      f"{Color.cyan(len(self.outTable))}")
         else:
             extraLabels = ['rlnCoordinatesMetadata', 'rlnParticleNumber']
+            from emwrap.base.apply_mask import MASK_COLUMN
+            if self._masksReplaced() and not inTable.hasColumn(MASK_COLUMN):
+                extraLabels.append(MASK_COLUMN)
             self.outTable = Table(inTable.getColumnNames() + extraLabels)
 
         # Tomograms in tomograms.star or failed_tomograms.star are not
@@ -560,6 +564,36 @@ class PickingPipeline(ProcessingPipeline):
             return {n: os.path.join(self.tomoMasksFolder, f) for n, f in matches.items()}
         return None
 
+    def _masksReplaced(self):
+        """ Masks not of the input tomograms (another set or a folder): the
+        output tomograms get them, instead of the input ones. """
+        return self.tomoMasksSource in (self.MASKS_SET, self.MASKS_FOLDER)
+
+    def _logReplacedMasks(self, rows):
+        from emwrap.base.apply_mask import MASK_COLUMN, NO_MASK
+        if not self._masksReplaced():
+            return
+        old = [r for r in rows if getattr(r, MASK_COLUMN, NO_MASK) not in (NO_MASK, '')]
+        if old:
+            self.log(Color.warn(
+                f"{len(old)} input tomograms already have a mask ({MASK_COLUMN}): it is "
+                "replaced by the selected masks (or None if they have none) in the "
+                "output tomograms."))
+
+    def _setOutputMask(self, batch, rowDict):
+        """ The emwTomoMask of an output tomogram: the mask its search was
+        restricted to (or None), replacing the one of the input, which is
+        logged. With the input masks, or none, the input one is kept. """
+        from emwrap.base.apply_mask import MASK_COLUMN, NO_MASK
+        if not self._masksReplaced() or not self.outTable.hasColumn(MASK_COLUMN):
+            return
+        old = rowDict.get(MASK_COLUMN) or NO_MASK
+        new = batch.get('tomogram_mask') or NO_MASK
+        if old != new and old != NO_MASK:
+            batch.log(Color.warn(f"Tomogram {batch['tsName']}: its input mask {old} is "
+                                 f"replaced by {new} in the output tomograms."))
+        rowDict[MASK_COLUMN] = new
+
     def _tomogramMask(self, row, tomogram):
         """ The mask of a tomogram on its grid (None if it has none: the
         whole tomogram is searched). Masks of another size are an error:
@@ -607,9 +641,10 @@ class PickingPipeline(ProcessingPipeline):
         self._dims = None
         self._updateInput()
         if self.tomoMasksSource != self.MASKS_NONE:
-            names = [r.rlnTomoName for r in StarFile.getTableFromFile(
-                'global', self.inTomoStar, guessType=False)]
-            self._tomoMasks = self._findTomoMasks(names)
+            rows = list(StarFile.getTableFromFile('global', self.inTomoStar,
+                                                  guessType=False))
+            self._tomoMasks = self._findTomoMasks([r.rlnTomoName for r in rows])
+            self._logReplacedMasks(rows)
         self.writeInfo()
 
         g = self.addGenerator(self._getInputTomograms)

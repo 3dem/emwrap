@@ -102,6 +102,30 @@ class TestPickingMasks(unittest.TestCase):
         with self.assertRaisesRegex(Exception, 'not found'):
             self._pipeline(tomogram_masks='3', tomogram_masks_folder=self._p('nope'))
 
+    def test_output_mask(self):
+        class _Batch(dict):
+            logs = []
+            def log(self, msg):
+                self.logs.append(msg)
+        # Masks of a folder: the output gets the mask used, the input one is
+        # replaced (logged)
+        p = self._pipeline(tomogram_masks='3', tomogram_masks_folder=self._p('masks'))
+        p.outTable = Table(['rlnTomoName', 'emwTomoMask'])
+        b = _Batch(tsName='TS_01', tomogram_mask=self.mask)
+        row = {'rlnTomoName': 'TS_01', 'emwTomoMask': 'old.mrc'}
+        p._setOutputMask(b, row)
+        self.assertEqual(row['emwTomoMask'], self.mask)
+        self.assertIn('replaced', b.logs[-1])
+        row = {'rlnTomoName': 'TS_02', 'emwTomoMask': 'old.mrc'}
+        p._setOutputMask(_Batch(tsName='TS_02', tomogram_mask=None), row)
+        self.assertEqual(row['emwTomoMask'], 'None')
+        # The input masks: kept as they are
+        p = self._pipeline(tomogram_masks='1')
+        p.outTable = Table(['rlnTomoName', 'emwTomoMask'])
+        row = {'rlnTomoName': 'TS_01', 'emwTomoMask': self.mask}
+        p._setOutputMask(_Batch(tsName='TS_01', tomogram_mask=self.mask), row)
+        self.assertEqual(row['emwTomoMask'], self.mask)
+
 
 if __name__ == '__main__':
     unittest.main()
