@@ -18,8 +18,10 @@ emw-mask-train: train an nnU-Net v2 model of tomogram masks (e.g. the
 nuclear region) from tomograms with masks.
 
 Steps (outputs in the job folder):
-  1. Match the masks to the input tomograms (by name, or the emwTomoMask
-     column of an emw-apply-mask output) -> cases.json.
+  1. The masks of the input tomograms (their emwTomoMask column, on the
+     tomogram grid: the output of emw-apply-mask, emw-mask-predict or
+     emw-mask-draw) -> cases.json. Masks of a folder, at another pixel
+     size or in another frame are associated with emw-apply-mask first.
   2. Put each tomogram (normalized) and its mask (>= threshold) on its
      working grid (worker.py prepare) -> nnUNet_raw/Dataset501_TomoMask.
   3. nnUNetv2_plan_and_preprocess, the splits (validation tomograms, by
@@ -38,16 +40,10 @@ from emtools.utils import Color
 from emtools.metadata import StarFile, RelionStar
 
 from emwrap.base.wizards import to_float, to_bool
-from emwrap.base.apply_mask import (MASK_COLUMN, NO_MASK, list_masks,
-                                    match_masks, read_mask, MaskError)
+from emwrap.base.apply_mask import MASK_COLUMN, NO_MASK
 from .common import (MaskSegPipeline, DATASET_ID, DATASET_NAME, CONFIGURATION,
                      MODEL_FORMAT, MODEL_NODE_TYPE, NETWORKS, trainer_name, session_of,
                      split_by_groups)
-
-SOURCE_FOLDER = 0    # MRC files of a folder, matched by name
-SOURCE_INPUT = 1     # emwTomoMask of the input tomograms (emw-apply-mask)
-SOURCE_SET = 2       # emwTomoMask of another tomograms set
-
 
 class MaskTrainPipeline(MaskSegPipeline):
     name = 'emw-mask-train'
@@ -56,14 +52,12 @@ class MaskTrainPipeline(MaskSegPipeline):
         MaskSegPipeline.__init__(self, args, output)
         a = self._args
         self.inTomoStar = a['input_tomograms']
-        self.maskSource = int(a.get('mask_source') or SOURCE_FOLDER)
-        if self.maskSource not in (SOURCE_FOLDER, SOURCE_INPUT, SOURCE_SET):
-            raise Exception(f"Invalid 'mask_source': {a.get('mask_source')!r}")
-        self.masksFolder = (a.get('masks_folder') or '').strip()
-        self.masksPattern = (a.get('masks_pattern') or '').strip()
-        self.masksTomograms = (a.get('masks_tomograms') or '').strip()
-        self.maskAngpix = to_float(a.get('mask_angpix'))
-        self.flips = ''.join(k for k in 'xyz' if to_bool(a.get(f'flip_{k}', False)))
+        # The masks are those of the input tomograms; older forms could also
+        # take them from a folder (0) or another tomograms set (2)
+        if str(a.get('mask_source', '1') or '1').strip() != '1':
+            raise Exception("The masks of a folder or of another tomograms set are no "
+                            "longer used by emw-mask-train: associate them to the "
+                            "tomograms with emw-apply-mask, and train on its output.")
         self.threshold = to_float(a.get('threshold'))
         self.threshold = 0.5 if self.threshold is None else self.threshold
         self.workingAngpix = to_float(a.get('working_angpix')) or 40.0
@@ -81,45 +75,22 @@ class MaskTrainPipeline(MaskSegPipeline):
         return list(StarFile.getTableFromFile('global', self.inTomoStar, guessType=False))
 
     def _findMasks(self, rows):
-        """ {tomoName: (mask path, mask pixel size, flips)}. """
-        names = [r.rlnTomoName for r in rows]
-        if self.maskSource == SOURCE_FOLDER:
-            files = list_masks(self.masksFolder)
-            matches, ambiguous, unused = match_masks(names, files, self.masksPattern)
-            self.log(f"Masks folder {Color.bold(self.masksFolder)}: {len(files)} files, "
-                     f"{Color.green(len(matches))} of the {len(names)} tomograms")
-            for n, others in sorted(ambiguous.items()):
-                self.log(Color.warn(f"Tomogram {n}: several masks, using {matches[n]}, "
-                                    f"not: {', '.join(others)} (set 'Mask name pattern')."))
-            masks = {}
-            for n, f in matches.items():
-                path = os.path.join(self.masksFolder, f)
-                angpix = self.maskAngpix or read_mask(path)[1]
-                if not angpix:
-                    raise Exception(f"The mask {path} has no pixel size in its header: "
-                                    "set 'Mask pixel size'.")
-                masks[n] = (path, angpix, self.flips)
-            return masks
-        # Selection masks of emw-apply-mask, on the tomogram grid
-        source = self.inTomoStar if self.maskSource == SOURCE_INPUT else self.masksTomograms
-        table = StarFile.getTableFromFile('global', source, guessType=False)
-        if not table.hasColumn(MASK_COLUMN):
-            raise Exception(f"{source} has no masks ({MASK_COLUMN} column): use the "
-                            "tomograms of an emw-apply-mask job.")
+        """ {tomoName: (mask path, mask pixel size, flips)}: the masks of the
+        input tomograms (emwTomoMask), on the tomogram grid. """
         apix = {r.rlnTomoName: RelionStar.getTomoPixelSize(r) for r in rows}
         masks = {r.rlnTomoName: (getattr(r, MASK_COLUMN), apix[r.rlnTomoName], '')
-                 for r in table if r.rlnTomoName in apix
-                 and getattr(r, MASK_COLUMN) not in (NO_MASK, '')}
-        self.log(f"Masks of {Color.bold(source)}: {Color.green(len(masks))} of the "
-                 f"{len(names)} tomograms")
+                 for r in rows if getattr(r, MASK_COLUMN, NO_MASK) not in (NO_MASK, '', None)}
+        if not masks:
+            raise Exception(f"The input tomograms have no masks ({MASK_COLUMN}): associate "
+                            "them with emw-apply-mask (or make them with emw-mask-predict "
+                            "or emw-mask-draw) and train on its output.")
+        self.log(f"Masks of the input tomograms ({MASK_COLUMN}): {Color.green(len(masks))} "
+                 f"of the {len(rows)} tomograms")
         return masks
 
     def _cases(self):
         rows = self._tomoRows()
-        try:
-            masks = self._findMasks(rows)
-        except MaskError as e:
-            raise Exception(str(e))
+        masks = self._findMasks(rows)
         cases = []
         for r in rows:
             if r.rlnTomoName not in masks:
