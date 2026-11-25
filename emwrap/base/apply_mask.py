@@ -1,6 +1,6 @@
 # **************************************************************************
 # *
-# * Authors:     J.M. de la Rosa Trevin (delarosatrevin@gmail.com)
+# * Authors:      Daniel Marchan Torres (danielmarchan3@gmail.com)
 # *
 # * This program is free software; you can redistribute it and/or modify
 # * it under the terms of the GNU General Public License as published by
@@ -38,6 +38,10 @@ whose field of view is very different from the tomogram one are refused
 (a wrong pixel size, or masks of other tomograms), unless that check is
 disabled. Masks drawn on tomograms in another frame (e.g. reconstructed with
 IMOD/TOMOMAN instead of Warp: rotated 180 degrees about Y) can be flipped.
+
+Excluded masks. Masks can be left out by name ('Exclude masks': tomogram
+or mask file names, separated by commas, e.g. wrong predictions): their
+tomograms are then those without a mask ('Tomograms without a mask').
 
 Selection. A voxel (or coordinate) is inside where the mask is >= the
 threshold (soft masks are fine); the selection is the inside, or the outside
@@ -154,6 +158,33 @@ def match_masks(tomoNames, files, pattern=''):
 
     used = set(matches.values()) | {f for fs in ambiguous.values() for f in fs}
     return matches, ambiguous, [f for f in files if f not in used]
+
+
+def parse_names(text):
+    """ The names of a comma separated list (also spaces or new lines),
+    in their order, without repetitions. """
+    names = []
+    for n in re.split(r'[,\s]+', text or ''):
+        if n and n not in names:
+            names.append(n)
+    return names
+
+
+def exclude_masks(masks, names):
+    """ The masks {tomoName: path} without those named: a name is the
+    tomogram one, or the mask file name, with or without its extension.
+
+    Return (masks, excluded [tomoNames], unknown [names of no mask]). """
+    excluded, unknown = set(), []
+    for n in names:
+        found = {t for t, path in masks.items()
+                 if n in (t, os.path.basename(path), _stem(os.path.basename(path)))}
+        if found:
+            excluded |= found
+        else:
+            unknown.append(n)
+    return ({t: p for t, p in masks.items() if t not in excluded},
+            sorted(excluded), unknown)
 
 
 # --------------------------------------------------------------------------
@@ -374,6 +405,7 @@ class ApplyMaskPipeline(SubsetTsPipeline):
         self.masksFolder = (a.get('masks_folder') or '').strip()
         self.masksTomograms = (a.get('masks_tomograms') or '').strip()
         self.pattern = (a.get('masks_pattern') or '').strip()
+        self.excludeNames = parse_names(a.get('exclude_masks'))
         self.maskAngpix = to_float(a.get('mask_angpix'))
         if self.maskAngpix is not None and self.maskAngpix <= 0:
             raise Exception("'Mask pixel size' should be a positive number of A/px.")
@@ -499,12 +531,23 @@ class ApplyMaskPipeline(SubsetTsPipeline):
             masks = self._findMasks(set(tomoRows))
         except MaskError as e:
             raise Exception(str(e))
+        excluded = []
+        if self.excludeNames:
+            masks, excluded, unknown = exclude_masks(masks, self.excludeNames)
+            self.log(f"Excluded masks: {Color.bold(len(excluded))} "
+                     f"({', '.join(excluded)})")
+            if unknown:
+                self.log(Color.warn(f"{len(unknown)} excluded names are not of any "
+                                    f"mask: {', '.join(unknown)}"))
+            self.info['summary'].update(excluded_masks=excluded,
+                                        excluded_unknown=unknown)
 
         missing = sorted(set(tomoRows) - set(masks))
         if missing:
             msg = (f"{len(missing)} of {len(tomoRows)} tomograms have no mask: "
                    f"{', '.join(missing[:10])}{' ...' if len(missing) > 10 else ''}")
-            if self.noMask == NO_MASK_ERROR:
+            # The excluded ones do not make the job fail
+            if self.noMask == NO_MASK_ERROR and set(missing) - set(excluded):
                 raise Exception(msg)
             self.log(Color.warn(msg + (", they are kept unchanged."
                                        if self.noMask == NO_MASK_KEEP
@@ -590,15 +633,33 @@ class ApplyMaskPipeline(SubsetTsPipeline):
                 raise Exception("No particle is selected by the masks.")
 
     def _addMaskColumn(self):
-        """ The emwTomoMask column in the output tomograms.star. """
+        """ The emwTomoMask column in the output tomograms.star: the masks
+        of this job, replacing those of the input tomograms (logged, unless
+        they are made from them: SOURCE_INPUT). """
         tomoStar = self.join('tomograms.star')
         table = StarFile.getTableFromFile('global', tomoStar)
         columns = [c for c in table.getColumnNames() if c != MASK_COLUMN]
         out = Table(columns + [MASK_COLUMN])
+        replaced, removed = [], []
         for row in table:
             values = row._asdict()
-            values[MASK_COLUMN] = self.masks.get(row.rlnTomoName, NO_MASK)
+            old = values.get(MASK_COLUMN) or NO_MASK
+            new = self.masks.get(row.rlnTomoName, NO_MASK)
+            if old != NO_MASK and old != new:
+                if new == NO_MASK:
+                    removed.append(row.rlnTomoName)
+                elif self.maskSource != SOURCE_INPUT:
+                    replaced.append(row.rlnTomoName)
+            values[MASK_COLUMN] = new
             out.addRowValues(**values)
+        if replaced:
+            self.log(Color.warn(f"{len(replaced)} input masks ({MASK_COLUMN}) replaced "
+                                f"by the new ones: {', '.join(replaced)}"))
+        if removed:
+            self.log(Color.warn(f"{len(removed)} input masks removed (these tomograms "
+                                f"have no new mask, or it was excluded): {', '.join(removed)}"))
+        self.info['summary'].update(input_masks_replaced=replaced,
+                                    input_masks_removed=removed)
         with StarFile(tomoStar, 'w') as sf:
             sf.writeTable('global', out, computeFormat='left', timeStamp=True)
 

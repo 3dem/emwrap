@@ -29,7 +29,8 @@ import numpy as np
 from emtools.metadata import StarFile
 
 from emwrap.base.apply_mask import (ApplyMaskPipeline, MASK_COLUMN, NO_MASK,
-                                    index_map, match_masks, selection)
+                                    exclude_masks, index_map, match_masks,
+                                    parse_names, selection)
 
 # Tomograms of 20 x 20 x 10 voxels of 10 A (TS pixel 1 A, binning 10)
 TOMOGRAMS_STAR = """
@@ -99,6 +100,19 @@ class TestApplyMaskFunctions(unittest.TestCase):
         self.assertEqual(matches, {'TS_01': 'rec_TS_01_membrane_mask.mrc'})
         with self.assertRaises(Exception):
             match_masks(['TS_01'], files, 'rec_{tomo}_*mask.mrc')
+
+    def test_exclude(self):
+        self.assertEqual(parse_names(' TS_01, TS_02,,TS_01\nTS_3 '), ['TS_01', 'TS_02', 'TS_3'])
+        self.assertEqual(parse_names(None), [])
+        masks = {'TS_01': 'M/rec_TS_01_mask.mrc', 'TS_02': 'M/TS_02.mrc',
+                 'TS_011': 'M/TS_011.mrc'}
+        # By tomogram name, file name, or file name without its extension
+        for names in (['TS_01', 'TS_02'], ['rec_TS_01_mask.mrc', 'TS_02'],
+                      ['rec_TS_01_mask', 'TS_02.mrc']):
+            kept, excluded, unknown = exclude_masks(masks, names + ['TS_9'])
+            self.assertEqual(kept, {'TS_011': 'M/TS_011.mrc'})
+            self.assertEqual(excluded, ['TS_01', 'TS_02'])
+            self.assertEqual(unknown, ['TS_9'])
 
     def test_index_map(self):
         # Same pixel size, mask 2 px larger: a centered crop (782 -> 784)
@@ -184,6 +198,24 @@ class TestApplyMaskJob(unittest.TestCase):
                                                    ('TS_011', 50)])
         self.assertEqual(sorted(self._tomos('Job2')), ['TS_01', 'TS_011'])
 
+    def test_exclude_masks(self):
+        # TS_011 excluded: kept unchanged, as a tomogram without a mask
+        job = self._run(exclude_masks='TS_011, nothing')
+        self.assertEqual(self._particles(), [('TS_01', -50), ('TS_01', -20),
+                                             ('TS_02', 0), ('TS_011', 50)])
+        tomos = self._tomos()
+        self.assertEqual((tomos['TS_011'], tomos['TS_02']), (NO_MASK, NO_MASK))
+        s = job.info['summary']
+        self.assertEqual((s['excluded_masks'], s['excluded_unknown'], s['with_mask']),
+                         (['TS_011'], ['nothing'], 1))
+        # Left out, by mask file name
+        self._run(exclude_masks='rec_TS_01_mask.mrc', no_mask='0', out='Job2')
+        self.assertEqual(self._particles('Job2'), [('TS_011', 50)])
+        # 'Fail' only for the tomograms without a mask, not the excluded ones
+        _mrc('Masks/rec_TS_02_mask.mrc', _left((20, 20, 10)), 10)
+        self._run(no_mask='2', exclude_masks='TS_02', out='Job3')
+        self.assertEqual(sorted(self._tomos('Job3')), ['TS_01', 'TS_011'])
+
     def test_processes(self):
         # The same output in 2 processes as in one
         self._run(cpus=1)
@@ -259,6 +291,18 @@ class TestApplyMaskJob(unittest.TestCase):
                   masks_folder='', invert='Yes', write_masks='No')
         self.assertEqual(self._particles('Job3'), [('TS_01', 50), ('TS_02', 0)])
         self.assertEqual(self._tomos('Job3')['TS_01'], self._tomos()['TS_01'])
+        # Picks with masks, masked again with other masks: the input masks
+        # are replaced (TS_01), or removed when excluded (TS_011)
+        os.makedirs('Job4')
+        job = self._run(inputSet='Input/picked_set.star', out='Job4',
+                        exclude_masks='TS_011')
+        tomos = self._tomos('Job4')
+        self.assertTrue(tomos['TS_01'].startswith(os.path.abspath('Job4')) or
+                        tomos['TS_01'].startswith('Job4'))
+        self.assertEqual(tomos['TS_011'], NO_MASK)
+        s = job.info['summary']
+        self.assertEqual((s['input_masks_replaced'], s['input_masks_removed']),
+                         (['TS_01'], ['TS_011']))
 
 
 if __name__ == '__main__':
