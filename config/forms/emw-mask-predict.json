@@ -1,0 +1,101 @@
+{
+    "name": "emw-mask-predict",
+    "label": "EMwrap Mask Predict",
+    "help": "Make the masks of a set of tomograms with a model of emw-mask-train (e.g. the nuclear region of the tomograms that have no mask).\n\nOutput:\n*tomograms.star* (Tomograms): the input tomograms with the emwTomoMask column, the predicted masks (masks/<tomoName>.mrc, int8 on the tomogram grid, 1 = mask) and the existing ones: shown by the tomogram viewer (Mask button), used by emw-apply-mask ('The masks of a tomograms set' or of the input) and by emw-pytom / emw-pytme (Tomogram masks).\n*probabilities/<tomoName>.mrc*: the probability of the mask (0-1) at the working pixel size of the model.\n*previews/<tomoName>.png*: the central XY and XZ slices with the mask outline, to check all the masks quickly.\n*confidence.json*: per tomogram, the fraction of the tomogram in the mask, the uncertain ratio (voxels with a probability between 0.2 and 0.8, relative to the mask) and, with several folds, their disagreement: the log lists the masks to check, also in *flagged.txt* (comma separated, for 'Exclude masks' of emw-apply-mask). Some wrong masks are predicted with confidence: check the previews of all of them.",
+    "sections": [
+        {
+            "label": "Input",
+            "params": [
+                {
+                    "name": "input_tomograms",
+                    "label": "Input tomograms:",
+                    "paramClass": "PathParam",
+                    "pointerClass": "Tomograms",
+                    "help": "tomograms.star of the tomograms (e.g. an emw-apply-mask output, with the masks of some of them)."
+                },
+                {
+                    "name": "model",
+                    "label": "Model:",
+                    "paramClass": "PathParam",
+                    "pointerClass": "TomoMaskModel",
+                    "help": "The model (model.json, TomoMaskModel) of an emw-mask-train job, or its folder."
+                },
+                {
+                    "name": "only_missing",
+                    "label": "Only tomograms without a mask?",
+                    "paramClass": "BooleanParam",
+                    "default": true,
+                    "help": "Predict only the tomograms with no mask (emwTomoMask None, or no column) and keep the masks of the others. No: predict all of them (e.g. to compare with the existing masks)."
+                }
+            ]
+        },
+        {
+            "label": "Masks",
+            "params": [
+                {
+                    "name": "threshold",
+                    "label": "Probability threshold:",
+                    "paramClass": "FloatParam",
+                    "default": 0.5,
+                    "help": "The mask is where the probability is >= the threshold."
+                },
+                {
+                    "name": "cleanup",
+                    "label": "Clean up the masks?",
+                    "paramClass": "BooleanParam",
+                    "default": false,
+                    "help": "Keep only the main regions of each mask (those with at least 20% of the voxels of the largest one) and fill their holes: removes small scattered false regions. On the held-out test of the nuclear-region model it did not change the Dice or the particles in / out (0.805 vs 0.804)."
+                },
+                {
+                    "name": "uncertain_limit",
+                    "label": "Check masks above uncertain ratio:",
+                    "paramClass": "FloatParam",
+                    "expertLevel": 1,
+                    "help": "Masks with more uncertain voxels (probability 0.2-0.8) than this fraction of the mask are listed to be checked. Empty: 0.2 for a model of one fold, 0.5 for several folds (their mean probability has more uncertain voxels).",
+                    "allowsEmpty": true
+                },
+                {
+                    "name": "disagreement_limit",
+                    "label": "Check masks above folds disagreement:",
+                    "paramClass": "FloatParam",
+                    "expertLevel": 1,
+                    "help": "Models with several folds: masks where the folds disagree (not all of them in the mask) in more than this fraction of the mask are listed to be checked. It catches wrong masks that a single model predicts with confidence. Small masks have higher values (more boundary for their volume). Empty: 0.6.",
+                    "allowsEmpty": true
+                }
+            ]
+        },
+        {
+            "label": "Compute",
+            "params": [
+                {
+                    "name": "gpus",
+                    "label": "GPUs:",
+                    "paramClass": "StringParam",
+                    "default": "1",
+                    "help": "GPUs: a number N (the first N GPUs) or GPU ids (the prediction uses the first one)."
+                },
+                {
+                    "name": "cpus",
+                    "label": "Threads:",
+                    "paramClass": "IntParam",
+                    "default": 8,
+                    "help": "Processes to prepare the tomograms (reading and resampling them) and for the nnU-Net data loading; also the CPUs reserved in the queue."
+                },
+                {
+                    "label": "Launchers",
+                    "paramClass": "Group",
+                    "collapsed": true,
+                    "params": [
+                        {
+                            "name": "launcher",
+                            "label": "MaskSeg",
+                            "paramClass": "StringParam",
+                            "allowsEmpty": true,
+                            "help": "Launcher of the environment with nnU-Net v2 and PyTorch. Empty: the MASKSEG launcher of EMWRAP_CONFIG."
+                        }
+                    ]
+                }
+            ]
+        }
+    ]
+}

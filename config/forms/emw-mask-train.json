@@ -1,0 +1,191 @@
+{
+    "name": "emw-mask-train",
+    "label": "EMwrap Mask Train",
+    "help": "Train a model of tomogram masks (e.g. the nuclear region) from tomograms that have them, to make the masks of other tomograms of the same dataset with emw-mask-predict.\n\nThe model is an nnU-Net v2 3D U-Net (self-configuring segmentation). Each tomogram and its mask are put on a working grid (the same center and field of view, at the working pixel size, e.g. 40 A/px): the masks must be in the frame of their tomograms (use emw-apply-mask first to check it, or its flips here).\n\nSome tomograms (whole sessions by default) are left out of the training to validate the model: report.json and the log have the Dice (overlap, 1 = identical) and the boundary error of each of them.\n\nOutput:\n*model.json* (TomoMaskModel): the model, for emw-mask-predict.\n*report.json*: the validation of each tomogram.\n\n*CITATION*:\nIsensee, F., Jaeger, P. F., Kohl, S. A., Petersen, J., & Maier-Hein, K. H. (2021). nnU-Net: a self-configuring method for deep learning-based biomedical image segmentation. Nature Methods, 18(2), 203-211.",
+    "sections": [
+        {
+            "label": "Input",
+            "params": [
+                {
+                    "name": "input_tomograms",
+                    "label": "Input tomograms:",
+                    "paramClass": "PathParam",
+                    "pointerClass": "Tomograms",
+                    "help": "tomograms.star of the tomograms; those with a mask are used for training."
+                },
+                {
+                    "name": "mask_source",
+                    "label": "Masks from:",
+                    "paramClass": "EnumParam",
+                    "default": "0",
+                    "choices": {
+                        "0": "A folder of MRC files",
+                        "1": "The masks of the input tomograms",
+                        "2": "The masks of a tomograms set (emw-apply-mask)"
+                    },
+                    "help": "*A folder of MRC files*: one mask per tomogram, matched by name (as in emw-apply-mask), at any pixel size (from the header or 'Mask pixel size') with the center of its tomogram.\n*The masks of the input tomograms*: the emwTomoMask column of the input (an emw-apply-mask output).\n*The masks of a tomograms set*: the emwTomoMask column of another emw-apply-mask output, for the tomograms with the same names."
+                },
+                {
+                    "name": "masks_folder",
+                    "label": "Masks folder:",
+                    "paramClass": "PathParam",
+                    "condition": "mask_source == 0",
+                    "help": "Folder with the masks (.mrc, .rec or .map). Use the browse button to select it."
+                },
+                {
+                    "name": "masks_pattern",
+                    "label": "Mask name pattern:",
+                    "paramClass": "StringParam",
+                    "allowsEmpty": true,
+                    "condition": "mask_source == 0",
+                    "help": "Optional file name pattern with {tomo} for the tomogram name, and the wildcards * and ? (e.g. rec_{tomo}_mask.mrc). Empty: the file whose name contains the tomogram name as a whole word."
+                },
+                {
+                    "name": "masks_tomograms",
+                    "label": "Tomograms with masks:",
+                    "paramClass": "PathParam",
+                    "pointerClass": "Tomograms",
+                    "condition": "mask_source == 2",
+                    "help": "tomograms.star of an emw-apply-mask job (emwTomoMask column)."
+                },
+                {
+                    "name": "mask_angpix",
+                    "label": "Mask pixel size (Å):",
+                    "paramClass": "FloatParam",
+                    "allowsEmpty": true,
+                    "condition": "mask_source == 0",
+                    "help": "Pixel size of the masks when their headers are wrong. Empty: the one of each mask header."
+                },
+                {
+                    "label": "Flip masks:",
+                    "paramClass": "Line",
+                    "condition": "mask_source == 0",
+                    "help": "Flip the masks along these axes, for masks drawn on tomograms in another frame (see emw-apply-mask).",
+                    "params": [
+                        {
+                            "name": "flip_x",
+                            "label": "X",
+                            "paramClass": "BooleanParam",
+                            "default": false
+                        },
+                        {
+                            "name": "flip_y",
+                            "label": "Y",
+                            "paramClass": "BooleanParam",
+                            "default": false
+                        },
+                        {
+                            "name": "flip_z",
+                            "label": "Z",
+                            "paramClass": "BooleanParam",
+                            "default": false
+                        }
+                    ]
+                },
+                {
+                    "name": "threshold",
+                    "label": "Mask threshold:",
+                    "paramClass": "FloatParam",
+                    "default": 0.5,
+                    "help": "Soft masks: a voxel is in the mask where it is >= the threshold."
+                }
+            ]
+        },
+        {
+            "label": "Training",
+            "params": [
+                {
+                    "name": "working_angpix",
+                    "label": "Working pixel size (Å):",
+                    "paramClass": "FloatParam",
+                    "default": 40,
+                    "help": "Pixel size of the working grid. 40 A/px is enough for compartments as the nucleus (a 1000 x 1000 x 500 tomogram at 7.84 A/px is 196 x 196 x 98 voxels); 20 A/px for finer boundaries (8 times the voxels, slower)."
+                },
+                {
+                    "name": "network",
+                    "label": "Network:",
+                    "paramClass": "EnumParam",
+                    "default": "0",
+                    "choices": {
+                        "0": "U-Net (nnU-Net default)",
+                        "1": "Residual encoder U-Net (ResEnc M)"
+                    },
+                    "help": "*U-Net*: the nnU-Net default 3D U-Net.\n*Residual encoder U-Net (ResEnc M)*: the larger network that nnU-Net now recommends, more accurate in difficult cases, slower."
+                },
+                {
+                    "name": "epochs",
+                    "label": "Epochs:",
+                    "paramClass": "EnumParam",
+                    "default": "250",
+                    "choices": {
+                        "50": "50",
+                        "100": "100",
+                        "250": "250",
+                        "500": "500",
+                        "1000": "1000 (nnU-Net default)"
+                    },
+                    "help": "Training length (250 iterations each). 250 epochs of 40 A/px tomograms take about 1.5 h on one GPU."
+                },
+                {
+                    "name": "folds",
+                    "label": "Folds:",
+                    "paramClass": "EnumParam",
+                    "default": "1",
+                    "choices": {
+                        "1": "1 (one validation split)",
+                        "5": "5 (cross-validation, an ensemble of 5 models)"
+                    },
+                    "help": "*1*: one model, validated on the left-out tomograms.\n*5*: five models, each one validated on a fifth of the tomograms (all of them are validated once); emw-mask-predict averages them (more robust, 5 times the training)."
+                },
+                {
+                    "name": "val_fraction",
+                    "label": "Validation tomograms (%):",
+                    "paramClass": "FloatParam",
+                    "default": 15,
+                    "condition": "folds == 1",
+                    "help": "About this percent of the tomograms is left out to validate the model."
+                },
+                {
+                    "name": "split_by_session",
+                    "label": "Split by session?",
+                    "paramClass": "BooleanParam",
+                    "default": true,
+                    "help": "Keep the tomograms of a session (the name without its position, e.g. 11082023_BrnoKrios_Arctis_Autotem) together: the validation is then on new sessions, as the tomograms to predict usually are."
+                }
+            ]
+        },
+        {
+            "label": "Compute",
+            "params": [
+                {
+                    "name": "gpus",
+                    "label": "GPUs:",
+                    "paramClass": "StringParam",
+                    "default": "1",
+                    "help": "GPUs: a number N (the first N GPUs) or GPU ids. With 5 folds, one fold is trained on each GPU at a time."
+                },
+                {
+                    "name": "cpus",
+                    "label": "Threads:",
+                    "paramClass": "IntParam",
+                    "default": 8,
+                    "help": "Processes to prepare the tomograms (reading and resampling them) and for the nnU-Net data loading; also the CPUs reserved in the queue."
+                },
+                {
+                    "label": "Launchers",
+                    "paramClass": "Group",
+                    "collapsed": true,
+                    "params": [
+                        {
+                            "name": "launcher",
+                            "label": "MaskSeg",
+                            "paramClass": "StringParam",
+                            "allowsEmpty": true,
+                            "help": "Launcher of the environment with nnU-Net v2 and PyTorch. Empty: the MASKSEG launcher of EMWRAP_CONFIG."
+                        }
+                    ]
+                }
+            ]
+        }
+    ]
+}
