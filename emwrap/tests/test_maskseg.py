@@ -27,8 +27,6 @@ run in that environment without emtools:
 """
 
 import os
-import sys
-import json
 import tempfile
 import unittest
 import importlib.util

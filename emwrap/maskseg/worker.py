@@ -30,7 +30,6 @@ axis. Arrays are (z, y, x), as in the MRC files.
 """
 
 import os
-import sys
 import json
 import argparse
 from multiprocessing import Pool
