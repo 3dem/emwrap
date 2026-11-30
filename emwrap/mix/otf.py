@@ -714,6 +714,9 @@ class SpaOTF(OTF):
             the other one keeps the image ratio (e.g. '5 5' or '7 5')
         gain_flip, gain_rot: MotionCor -FlipGain and -RotGain values
             (template default is used if not set)
+    An MRC gain of half or twice the movie size (e.g. counting gain with
+    super-resolution movies) is resized to '<gain>_x2.mrc' or
+    '<gain>_bin2.mrc' in the project folder; other sizes fail the creation.
         eer_fractions: fractions to group EER frames (default 40), written
             to fmint.txt and passed with -FmIntFile. The session dose is
             used as the dose per raw (EER) frame.
@@ -752,6 +755,7 @@ class SpaOTF(OTF):
         else:
             raise Exception(f"There are not movies in: {input_movies}")
 
+        self._matchGain(ctx)
         self._setupMotioncor(jobs[self.PREPROCESSING], ctx, first)
 
         jobs[self.IMPORT].update({
@@ -766,6 +770,62 @@ class SpaOTF(OTF):
         # crYOLO model selected when creating the session
         if cryolo_model := ctx['otf'].get('cryolo_model'):
             jobs[self.PREPROCESSING]['picking.model'] = cryolo_model
+
+    def _matchGain(self, ctx):
+        """ Use a gain with the movie size, since MotionCor applies the gain
+        before binning (-FtBin). An MRC gain of half the movie size (e.g. a
+        counting gain with super-resolution K3 movies) is upsampled 2x, and
+        one of twice the movie size is binned 2x, into the project folder.
+        With 'gain_rot' 1 or 3 (90 or 270 degrees) the gain X and Y are
+        swapped with respect to the movies. Other sizes raise an exception,
+        so the OTF fails at creation instead of in every MotionCor batch. """
+        gain = ctx['acq']['gain']
+        if not gain:
+            return
+        gx, gy = Image.get_dimensions(gain)[:2]
+        mx, my = ctx['dims'][:2]
+        if int(self.getSetting(ctx, 'gain_rot', 0) or 0) % 2:
+            mx, my = my, mx
+        if (gx, gy) == (mx, my):
+            return
+        isMrc = gain.lower().endswith('.mrc')
+        for factor, label, suffix in [(2, 'half', 'x2'), (0.5, 'twice', 'bin2')]:
+            if isMrc and (gx * factor, gy * factor) == (mx, my):
+                base, ext = os.path.splitext(os.path.basename(gain))
+                newGain = self.join(f"{base}_{suffix}{ext}")
+                self.log(f"Gain {gx}x{gy} is {label} the movies size "
+                         f"{mx}x{my}, creating: {Color.warn(newGain)}")
+                self.resizeGain(gain, newGain, factor)
+                ctx['acq']['gain'] = newGain
+                return
+        raise Exception(
+            f"Gain size {gx}x{gy} does not match the movies size {mx}x{my}"
+            f"{'' if isMrc else ' (only MRC gains are resized)'}: "
+            f"{os.path.basename(gain)}. Only 2x or 0.5x MRC gains are "
+            f"resized, check the gain or the 'gain_pattern' setting.")
+
+    @staticmethod
+    def resizeGain(inputFn, outputFn, factor):
+        """ Write the gain (MRC) resized by factor 2 (each pixel repeated
+        2x2) or 0.5 (mean of each 2x2 block). """
+        import numpy as np
+        import mrcfile
+        with mrcfile.open(inputFn, permissive=True) as mrc:
+            data = np.asarray(mrc.data, dtype=np.float32)
+            voxel = mrc.voxel_size
+        if factor == 2:
+            out = np.repeat(np.repeat(data, 2, axis=-1), 2, axis=-2)
+        elif factor == 0.5:
+            y, x = data.shape[-2:]
+            out = data.reshape(y // 2, 2, x // 2, 2).mean(axis=(1, 3))
+        else:
+            raise Exception(f"Unsupported gain resize factor: {factor}")
+        tmp = outputFn + '.tmp'
+        with mrcfile.new(tmp, overwrite=True) as mrc:
+            mrc.set_data(out.astype(np.float32))
+            if voxel.x:
+                mrc.voxel_size = (voxel.x / factor, voxel.y / factor, voxel.z)
+        os.replace(tmp, outputFn)
 
     def _setupMotioncor(self, pp, ctx, firstMovie):
         """ MotionCor params that depend on the data and the microscope
