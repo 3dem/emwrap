@@ -48,10 +48,15 @@ threshold (soft masks are fine); the selection is the inside, or the outside
 if inverted, plus the uncovered part of the tomogram.
 
 Output:
-    tomograms.star: the tomograms (Tomograms), with the column emwTomoMask:
+    tomograms.star: the tomograms (Tomograms), with the column emwTomoMask,
+        for every kind of input (Tomograms or coordinates / particles):
         masks/<tomoName>.mrc, the selection mask on the tomogram grid (int8,
         1 = selected, the pixel size of the tomogram), e.g. for the viewers
-        or as the tomogram mask of template matching (emw-pytom).
+        or as the tomogram mask of template matching (emw-pytom). Masks of a
+        folder are always written (they may be on another grid, flipped or
+        soft); with masks of a tomograms set (already on the tomogram grid)
+        'write_masks' No points the column to them instead. None for the
+        tomograms without a mask.
     For TomoCoordinates / TomoParticles inputs: optimisation_set.star with
         the particles.star of the selected particles (as emw-subset-ts).
     info.json summary: the counts per tomogram.
@@ -554,6 +559,13 @@ class ApplyMaskPipeline(SubsetTsPipeline):
                                        else ", they are left out.")))
         if not masks:
             raise Exception("No tomogram has a mask.")
+        if self.maskSource == SOURCE_FOLDER and not self.writeMasks:
+            # The output tomograms must have their masks (emwTomoMask), and
+            # those of a folder are not on the tomogram grid
+            self.log(Color.warn("Masks of a folder: the selection masks are written "
+                                "('Write the selection masks?' No is for the masks "
+                                "of a tomograms set)."))
+            self.writeMasks = True
 
         positions = {}
         particlesTable = None
@@ -590,6 +602,10 @@ class ApplyMaskPipeline(SubsetTsPipeline):
                 raise Exception(f"Tomogram {tomoName} has no pixel size "
                                 "(rlnTomoTiltSeriesPixelSize).")
             dims = tomogram_dims(row, self.project)
+            if dims is None and self.maskSource == SOURCE_FOLDER:
+                raise Exception(f"Tomogram {tomoName}: unknown size (no tomogram file "
+                                "and no rlnTomoSizeX/Y/Z), its mask can not be put "
+                                "on the tomogram grid.")
             out = None
             if self.writeMasks and dims:
                 out = self.join('masks', f'{tomoName}.mrc')

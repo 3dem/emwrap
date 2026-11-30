@@ -231,6 +231,25 @@ class TestApplyMaskJob(unittest.TestCase):
         with self.assertRaisesRegex(Exception, 'covers'):
             self._run(cpus=2, rescale='Yes', mask_angpix=7.84, out='Job3')
 
+    def test_mask_column(self):
+        # Masks of a folder: written even with write_masks No, so the output
+        # tomograms have their masks, for tomograms and coordinates inputs
+        for i, inputSet in enumerate(('Input/tomograms.star', 'Input/optimisation_set.star')):
+            out = f'Job{i}'
+            os.makedirs(out, exist_ok=True)
+            self._run(inputSet=inputSet, out=out, write_masks='No')
+            tomos = self._tomos(out)
+            self.assertEqual(tomos['TS_02'], NO_MASK)
+            for t in ('TS_01', 'TS_011'):
+                self.assertIn(f'{out}/masks/{t}.mrc', tomos[t])
+                self.assertTrue(os.path.exists(tomos[t]))
+        # Masks of a tomograms set, not written: the column points to them
+        os.makedirs('Job2', exist_ok=True)
+        self._run(out='Job2', mask_source='1', masks_tomograms='Job0/tomograms.star',
+                  masks_folder='', write_masks='No')
+        self.assertEqual(self._tomos('Job2'), self._tomos('Job0'))
+        self.assertFalse(os.path.exists('Job2/masks'))
+
     def test_invert_keep(self):
         self._run(invert='Yes')
         self.assertEqual(self._particles(), [('TS_01', 50), ('TS_02', 0)])

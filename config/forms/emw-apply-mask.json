@@ -96,7 +96,7 @@
                     "label": "Write the selection masks?",
                     "paramClass": "BooleanParam",
                     "default": true,
-                    "help": "Write the selection mask of each tomogram on its grid (masks/<tomoName>.mrc, int8, the tomogram size: e.g. 240 MB for 782 x 782 x 392), for the viewer and template matching. Without them, only the coordinates are selected (faster, only the voxels of the particles are read)."
+                    "condition": "mask_source != 0", "help": "Write the selection mask of each tomogram on its grid (masks/<tomoName>.mrc, int8, the tomogram size: e.g. 240 MB for 782 x 782 x 392). The output tomograms.star has the masks (emwTomoMask) in both cases.\n*Yes*: the masks written here, e.g. when inverted or with another threshold.\n*No*: the output points to the masks of the tomograms set (already on the tomogram grid), and only the coordinates are selected (faster, only the voxels of the particles are read, no disk used).\nMasks of a folder are always written: they must be put on the tomogram grid."
                 }
             ]
         },
