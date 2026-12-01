@@ -56,6 +56,14 @@ TS_02 1.0 10.0 400 400 200 Input/TS_02.mrc None
 TS_03 1.0 10.0 400 400 200 Input/TS_03.mrc None
 """
 DIMS = [40, 40, 20]
+OPTIMISATION_SET = """
+data_optimisation_set
+
+loop_
+_rlnTomoParticlesFile
+_rlnTomoTomogramsFile
+Input/particles.star Input/tomograms.star
+"""
 MASK_DRAW = 'emw-mask-draw'
 
 
@@ -316,6 +324,28 @@ class TestMaskDrawJob(unittest.TestCase):
         # The rows run as the job
         masks = self._run(rows)
         self.assertEqual(masks['TS_02'], 'Job/masks/TS_02.mrc')
+
+    def test_coordinates_input(self):
+        # Coordinates picked in the tomograms: the masks are of their
+        # tomograms (TS_01 starts from its input mask), and the wizard
+        # gives the coordinates set with each tomogram
+        with open('Input/optimisation_set.star', 'w') as f:
+            f.write(OPTIMISATION_SET)
+        drawing = {'tomo': 'TS_02', 'mode': 'draw', 'borders': '',
+                   'contours': 'z10: 10,10 30,10 30,30 10,30'}
+        masks = self._run([drawing], input_tomograms='Input/optimisation_set.star')
+        self.assertEqual(masks, {'TS_01': 'Input/TS_01_mask.mrc',
+                                 'TS_02': 'Job/masks/TS_02.mrc', 'TS_03': NO_MASK})
+        self.assertFalse(os.path.exists('Job/particles.star'))
+        params = {'input_tomograms': 'Input/optimisation_set.star', 'drawings': '[]'}
+        tomos = Wizards.open(self.project, MASK_DRAW, 'mask_draw', params)['data']['tomograms']
+        self.assertEqual([t['name'] for t in tomos], ['TS_01', 'TS_02', 'TS_03'])
+        self.assertEqual({t['coordinates'] for t in tomos}, {'Input/optimisation_set.star'})
+        self.assertEqual(tomos[0]['mask'], 'Input/TS_01_mask.mrc')
+        # Tomograms: no coordinates
+        params['input_tomograms'] = 'Input/tomograms.star'
+        tomos = Wizards.open(self.project, MASK_DRAW, 'mask_draw', params)['data']['tomograms']
+        self.assertEqual({t['coordinates'] for t in tomos}, {None})
 
 
 if __name__ == '__main__':

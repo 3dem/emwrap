@@ -778,14 +778,18 @@ class MaskDrawWizard(Wizard):
     checks the drawings: the masks are computed by the job (in parallel).
 
     Inputs (from the adaptor):
-        tomograms: tomograms.star (required), e.g. of emw-mask-predict
+        tomograms: tomograms.star (required), e.g. of emw-mask-predict, or
+            an optimisation_set.star (TomoCoordinates / TomoParticles): its
+            tomograms, with the coordinates shown over them
         drawings: the rows of the drawings table (mask_draw.COLUMNS)
 
     Data: tomograms, in the order of the set, each one with 'kind':
-        'tomogram' (the host adds the request of its viewer pane, 'pane'),
-        name, path, mask (input mask or None), dimensions, angpix, and
-        flag / confidence of emw-mask-predict (its confidence.json next to
-        the input, if any).
+        'tomogram' (the host adds the request of its viewer pane, 'pane',
+        with the coordinates of the tomogram in 'coordinates', if any),
+        name, path, mask (input mask or None), dimensions, angpix,
+        coordinates (the optimisation set or None), and flag / confidence
+        of emw-mask-predict (its confidence.json next to the tomograms.star,
+        if any).
     Outputs (from the UI): drawings, {tomoName: {mode,
         contours: [{axis, index, points}], borders: [{side, axis, index,
         points}]}}.
@@ -793,7 +797,7 @@ class MaskDrawWizard(Wizard):
     ui = 'MaskDrawWizard'
     label = 'Draw tomogram masks'
 
-    def _tomograms(self, starPath):
+    def _tomograms(self, starPath, coordinates=None):
         from .mask_draw import tomogram_rows, _Row
 
         rows, masks = tomogram_rows(starPath)
@@ -820,19 +824,26 @@ class MaskDrawWizard(Wizard):
                 'kind': 'tomogram', 'name': name, 'path': tomo, 'mask': mask,
                 'dimensions': dims,
                 'angpix': RelionStar.getTomoPixelSize(_Row(r)) or headerAngpix,
+                'coordinates': coordinates,
                 'flag': c.get('flag') if c else None,
                 'confidence': c})
         return tomograms, warnings
 
     def prepare(self, inputs):
-        from .mask_draw import parse_drawing
+        from .mask_draw import parse_drawing, tomograms_star
 
         if not inputs.get('tomograms'):
             raise WizardError("Select the input tomograms before opening the wizard.")
-        star = self.join(inputs['tomograms'])
-        if not os.path.exists(star):
+        if not os.path.exists(self.join(inputs['tomograms'])):
             raise WizardError(f"The input tomograms were not found: {inputs['tomograms']}")
-        tomograms, warnings = self._tomograms(star)
+        try:
+            tomoStar, coordinates = tomograms_star(inputs['tomograms'], self.join)
+        except ValueError as e:
+            raise WizardError(str(e))
+        star = self.join(tomoStar)
+        if not os.path.exists(star):
+            raise WizardError(f"The tomograms of the input were not found: {tomoStar}")
+        tomograms, warnings = self._tomograms(star, coordinates)
         if not tomograms:
             raise WizardError("The input set has no tomograms to show.")
         byName = {t['name']: t for t in tomograms}

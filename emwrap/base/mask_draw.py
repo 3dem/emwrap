@@ -471,6 +471,22 @@ def read_drawings(value):
     return list(value or [])
 
 
+def tomograms_star(inputStar, join=None):
+    """ The tomograms.star of an input: the file itself (Tomograms), or the
+    tomograms of an optimisation_set.star (TomoCoordinates / TomoParticles),
+    whose path is project relative (join: its full path, e.g. of a wizard
+    that is not run in the project folder). Also return the coordinates
+    set (the optimisation set, or None). """
+    full = join(inputStar) if join else inputStar
+    if RelionStar.isTomoOptimisationSet(full):
+        row = RelionStar.readTomoOptimisationSet(full)[0]
+        tomoStar = row._asdict().get('rlnTomoTomogramsFile') or ''
+        if not tomoStar:
+            raise ValueError(f"{inputStar} has no tomograms (rlnTomoTomogramsFile).")
+        return tomoStar, inputStar
+    return inputStar, None
+
+
 def tomogram_rows(starFile):
     """ The rows of the tomograms of a tomograms.star (as dicts), and its
     input masks {tomoName: path} (emwTomoMask, those not None). """
@@ -499,7 +515,9 @@ class MaskDrawPipeline(ProcessingPipeline):
     def __init__(self, args, output):
         ProcessingPipeline.__init__(self, args, output)
         a = self._args
-        self.inTomoStar = a['input_tomograms']
+        # Tomograms, or coordinates / particles (only to show them in the
+        # wizard): the masks are of their tomograms
+        self.inTomoStar, self.inCoordinates = tomograms_star(a['input_tomograms'])
         self.drawings = read_drawings(a.get('drawings'))
         self.keepOthers = to_bool(a.get('keep_others', True))
         # Processes; 'cpus' is also what the queue reserves
@@ -608,6 +626,9 @@ class MaskDrawPipeline(ProcessingPipeline):
         return voxels
 
     def prerun(self):
+        if self.inCoordinates:
+            self.log(f"Input coordinates: {Color.bold(self.inCoordinates)}, the masks "
+                     f"are of their tomograms ({self.inTomoStar})")
         rows, inputMasks = tomogram_rows(self.inTomoStar)
         drawn = self._drawn(rows, inputMasks)
         self.log(f"Tomograms: {len(rows)}, with an input mask: {len(inputMasks)}, "

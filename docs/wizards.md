@@ -381,7 +381,9 @@ them) and emflow displays them.
 ## Example: MaskDrawWizard
 
 - **Job** (`emwrap/base/mask_draw.py`, `emw-mask-draw`): input tomograms
-  (Tomograms, e.g. of emw-mask-predict) and the `drawings` `TableParam`, one
+  (Tomograms, e.g. of emw-mask-predict; or TomoCoordinates / TomoParticles,
+  `tomograms_star`: the masks are of their tomograms, the coordinates are
+  only shown by the wizard) and the `drawings` `TableParam`, one
   row per drawn tomogram: `tomo`, `mode` (`draw`: the region of the
   contours, replacing the input mask; `add`, `subtract`: with the input
   mask; `keep`: the input mask, cut to the borders; `none`: no
@@ -403,8 +405,10 @@ them) and emflow displays them.
 - **Wizard** (`emwrap/base/wizards.py`): inputs `tomograms` and the rows.
   No preview: the wizard only draws. `prepare()` lists the tomograms in
   the order of the set (`kind: "tomogram"`, name, path, input mask,
-  dimensions from the MRC header, cached, pixel size, and `flag` /
-  `confidence` from a `confidence.json` next to the input); drawings of
+  dimensions from the MRC header, cached, pixel size, `coordinates` (the
+  input optimisation set, or None: EMhub adds the coordinates of the
+  tomogram, with the sets of its input mask, to its pane), and `flag` /
+  `confidence` from a `confidence.json` next to the tomograms.star); drawings of
   unknown tomograms or invalid ones are left out with a warning.
   `finalize()` validates every drawing (a mode that needs an input mask on
   a tomogram without one is an error) and returns the rows in the order of
