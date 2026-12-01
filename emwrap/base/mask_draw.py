@@ -16,7 +16,7 @@
 
 """ Masks of tomograms drawn as contours (emw-mask-draw and its wizard,
 MaskDrawWizard): one mask per tomogram, e.g. the nuclear region, drawn from
-scratch or correcting an existing one (a predicted mask of emw-mask-predict).
+scratch or correcting an existing one (a predicted mask of emw-maskseg).
 The wizard only draws: the masks are computed by the job.
 
 Drawing of a tomogram (a row of the 'drawings' table, COLUMNS):
@@ -38,6 +38,9 @@ Drawing of a tomogram (a row of the 'drawings' table, COLUMNS):
         add       the input mask plus the region
         subtract  the input mask without the region
         keep      the input mask (e.g. only cut to the borders)
+        accept    the input mask as it is, accepted (e.g. for the training
+                  of emw-maskseg: only the drawn and accepted masks are
+                  used); without borders it is not written again
         none      no mask for this tomogram
 
 Region of the contours. Each contour gives the signed distance of the
@@ -55,7 +58,7 @@ Output of the job:
     tomograms.star: the input tomograms with the column emwTomoMask: the
         drawn masks, and the input masks of the others (unless 'Keep the
         masks of the tomograms not drawn' is No), for emw-apply-mask, the
-        pickers, the viewers and emw-mask-train.
+        pickers, the viewers and emw-maskseg.
     drawn.json: per drawn tomogram, its mode, contours, borders and the
         fraction of the tomogram in the mask.
 
@@ -78,13 +81,14 @@ from emtools.metadata import StarFile, Table, RelionStar
 from emwrap.base import ProcessingPipeline
 from emwrap.base.apply_mask import (MASK_COLUMN, NO_MASK, read_mask, index_map,
                                     tomogram_dims)
+from emwrap.base.job_resources import count_job_cpus
 from emwrap.base.subset_ts import OUTPUT_NODE_LABELS
 from emwrap.base.wizards import to_bool
 
-MODES = ('draw', 'add', 'subtract', 'keep', 'none')
+MODES = ('draw', 'add', 'subtract', 'keep', 'accept', 'none')
 # The modes that need contours, and those that need an input mask
 CONTOUR_MODES = ('draw', 'add', 'subtract')
-BASE_MODES = ('add', 'subtract', 'keep')
+BASE_MODES = ('add', 'subtract', 'keep', 'accept')
 COLUMNS = ('tomo', 'mode', 'borders', 'contours')
 SIDES = ('low', 'high')
 AXES = ('x', 'y', 'z')
@@ -496,6 +500,20 @@ def tomogram_rows(starFile):
     return rows, masks
 
 
+def write_tomograms(starFile, rows, masks):
+    """ Write a tomograms.star: the rows (tomogram_rows) with the masks
+    {tomoName: path} in the emwTomoMask column (None for the others), as
+    the jobs that make masks do (emw-mask-draw, emw-maskseg). """
+    columns = [c for c in (rows[0].keys() if rows else []) if c != MASK_COLUMN]
+    out = Table(columns + [MASK_COLUMN])
+    for r in rows:
+        values = {c: r[c] for c in columns}
+        values[MASK_COLUMN] = masks.get(r['rlnTomoName']) or NO_MASK
+        out.addRowValues(**values)
+    with StarFile(starFile, 'w') as sf:
+        sf.writeTable('global', out, computeFormat='left', timeStamp=True)
+
+
 class _Row:
     """ A tomograms.star row (dict) with attributes, for tomogram_dims. """
     def __init__(self, values):
@@ -505,32 +523,24 @@ class _Row:
         return dict(self.__dict__)
 
 
-# ---------------------- The job --------------------------------------------
+# ---------------------- Drawing the masks ----------------------------------
 
-class MaskDrawPipeline(ProcessingPipeline):
-    """ emw-mask-draw: the drawn masks of a set of tomograms (see the module
-    doc). """
-    name = 'emw-mask-draw'
+def is_accepted(drawing):
+    """ The input mask as it is (mode accept without borders): not drawn,
+    the mask of the tomogram is its input mask. """
+    return drawing['mode'] == 'accept' and not drawing.get('borders')
 
-    def __init__(self, args, output):
-        ProcessingPipeline.__init__(self, args, output)
-        a = self._args
-        # Tomograms, or coordinates / particles (only to show them in the
-        # wizard): the masks are of their tomograms
-        self.inTomoStar, self.inCoordinates = tomograms_star(a['input_tomograms'])
-        self.drawings = read_drawings(a.get('drawings'))
-        self.keepOthers = to_bool(a.get('keep_others', True))
-        # Processes; 'cpus' is also what the queue reserves
-        try:
-            self.cpus = max(1, int(str(a.get('cpus') or 1).split('x')[0]))
-        except ValueError:
-            raise Exception(f"'cpus' should be a number of processes, got {a.get('cpus')!r}.")
 
-    def _drawn(self, rows, inputMasks):
+class MaskDrawer:
+    """ The masks of the drawings of a set of tomograms (drawMasks), for the
+    jobs that draw them: emw-mask-draw and emw-maskseg (its training masks).
+    A mixin of a ProcessingPipeline with self.cpus (the processes). """
+
+    def _drawn(self, rows, inputMasks, drawings):
         """ The validated drawings {tomoName: (drawing, dims, angpix)}. """
         byName = {r['rlnTomoName']: r for r in rows}
         drawn, errors = {}, []
-        for d in self.drawings:
+        for d in drawings:
             name = str(d.get('tomo') or '').strip()
             if name not in byName:
                 errors.append(f"{name or '(empty)'}: not a tomogram of the input")
@@ -578,7 +588,8 @@ class MaskDrawPipeline(ProcessingPipeline):
         about two per process, of at least MIN_CHUNK slices. """
         import mrcfile
         os.makedirs(self.join('masks'), exist_ok=True)
-        toDraw = {n: v for n, v in drawn.items() if v[0]['mode'] != 'none'}
+        toDraw = {n: v for n, v in drawn.items()
+                  if v[0]['mode'] != 'none' and not is_accepted(v[0])}
         perTomo = max(1, math.ceil(2 * self.cpus / max(1, len(toDraw))))
         tasks = []
         for name, (drawing, dims, angpix) in toDraw.items():
@@ -625,58 +636,92 @@ class MaskDrawPipeline(ProcessingPipeline):
         shutil.rmtree(self.join('sdf'), ignore_errors=True)
         return voxels
 
-    def prerun(self):
-        if self.inCoordinates:
-            self.log(f"Input coordinates: {Color.bold(self.inCoordinates)}, the masks "
-                     f"are of their tomograms ({self.inTomoStar})")
-        rows, inputMasks = tomogram_rows(self.inTomoStar)
-        drawn = self._drawn(rows, inputMasks)
-        self.log(f"Tomograms: {len(rows)}, with an input mask: {len(inputMasks)}, "
-                 f"drawn: {Color.green(len(drawn))}")
+    def drawMasks(self, rows, inputMasks, drawings):
+        """ Draw the masks of the drawings (the rows of a 'drawings' table)
+        of the tomograms (tomogram_rows): masks/<tomoName>.mrc. Return
+        {tomoName: mask} of the drawn tomograms (project path; None: no mask,
+        mode none; the input mask of the accepted ones) and the results
+        (per tomogram: mode, contours, borders and the fraction of the
+        tomogram in the mask), in the order of the drawings. """
+        drawn = self._drawn(rows, inputMasks, drawings)
         for name, (drawing, dims, angpix) in drawn.items():
             axes = ', '.join(f"{c['axis'].upper()} {c['index']}" for c in drawing['contours'])
             self.log(f"{Color.bold(name)}: {drawing['mode']}, {len(drawing['contours'])} "
                      f"contours ({axes or '-'}), {len(drawing['borders'])} border lines")
-
         voxels = self._draw(drawn, inputMasks)
-
-        masks = dict(inputMasks) if self.keepOthers else {}
-        results = []
+        masks, results = {}, []
         for name, (drawing, dims, angpix) in drawn.items():
             result = {'tomo': name, 'mode': drawing['mode'],
                       'contours': len(drawing['contours']),
                       'borders': len(drawing['borders'])}
             if drawing['mode'] == 'none':
-                masks.pop(name, None)
+                masks[name] = None
                 result['fraction'] = 0.0
+            elif is_accepted(drawing):
+                masks[name] = inputMasks[name]
+                result['fraction'] = None
+                self.log(f"{Color.bold(name)}: its input mask, accepted")
             else:
                 masks[name] = self.fixOutputPath(os.path.join('masks', f'{name}.mrc'))
                 result['fraction'] = round(voxels.get(name, 0) / float(np.prod(dims)), 4)
                 self.log(f"{Color.bold(name)}: mask {result['fraction'] * 100:.1f}% of the "
                          f"tomogram" + (Color.warn('  <- empty') if not result['fraction'] else ''))
             results.append(result)
+        return masks, results
 
-        replaced = [n for n in drawn if n in inputMasks and drawn[n][0]['mode'] != 'keep']
+
+# ---------------------- The job --------------------------------------------
+
+class MaskDrawPipeline(ProcessingPipeline, MaskDrawer):
+    """ emw-mask-draw: the drawn masks of a set of tomograms (see the module
+    doc). """
+    name = 'emw-mask-draw'
+
+    def __init__(self, args, output):
+        ProcessingPipeline.__init__(self, args, output)
+        a = self._args
+        # Tomograms, or coordinates / particles (only to show them in the
+        # wizard): the masks are of their tomograms
+        self.inTomoStar, self.inCoordinates = tomograms_star(a['input_tomograms'])
+        self.drawings = read_drawings(a.get('drawings'))
+        self.keepOthers = to_bool(a.get('keep_others', True))
+        # Processes; 'cpus' is also what the queue reserves
+        try:
+            self.cpus = max(1, count_job_cpus(a) if a.get('cpus') else 1)
+        except ValueError:
+            raise Exception(f"'cpus' should be a number of processes, got {a.get('cpus')!r}.")
+
+    def prerun(self):
+        if self.inCoordinates:
+            self.log(f"Input coordinates: {Color.bold(self.inCoordinates)}, the masks "
+                     f"are of their tomograms ({self.inTomoStar})")
+        rows, inputMasks = tomogram_rows(self.inTomoStar)
+        self.log(f"Tomograms: {len(rows)}, with an input mask: {len(inputMasks)}, "
+                 f"drawings: {Color.green(len(self.drawings))}")
+        drawnMasks, results = self.drawMasks(rows, inputMasks, self.drawings)
+
+        masks = dict(inputMasks) if self.keepOthers else {}
+        for name, mask in drawnMasks.items():
+            if mask is None:
+                masks.pop(name, None)
+            else:
+                masks[name] = mask
+        modes = {r['tomo']: r['mode'] for r in results}
+        replaced = [n for n, m in drawnMasks.items()
+                    if n in inputMasks and m != inputMasks[n] and modes[n] != 'keep']
         if replaced:
             self.log(Color.warn(f"{len(replaced)} input masks ({MASK_COLUMN}) replaced by "
                                 f"the drawn ones: {', '.join(replaced)}"))
         if not self.keepOthers:
-            dropped = [n for n in inputMasks if n not in drawn]
+            dropped = [n for n in inputMasks if n not in drawnMasks]
             if dropped:
                 self.log(Color.warn(f"{len(dropped)} input masks of tomograms not drawn "
                                     f"left out: {', '.join(dropped)}"))
         self._writeOutputs(rows, masks, results, replaced)
 
     def _writeOutputs(self, rows, masks, results, replaced):
-        columns = [c for c in (rows[0].keys() if rows else []) if c != MASK_COLUMN]
-        out = Table(columns + [MASK_COLUMN])
-        for r in rows:
-            values = {c: r[c] for c in columns}
-            values[MASK_COLUMN] = masks.get(r['rlnTomoName'], NO_MASK)
-            out.addRowValues(**values)
         tomoStar = self.join('tomograms.star')
-        with StarFile(tomoStar, 'w') as sf:
-            sf.writeTable('global', out, computeFormat='left', timeStamp=True)
+        write_tomograms(tomoStar, rows, masks)
         with open(self.join('drawn.json'), 'w') as f:
             json.dump(results, f, indent=1)
         self.info['summary'] = {

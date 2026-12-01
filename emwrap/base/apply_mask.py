@@ -74,6 +74,7 @@ import numpy as np
 from emtools.utils import Color
 from emtools.metadata import StarFile, Table, RelionStar
 
+from emwrap.base.job_resources import count_job_cpus
 from emwrap.base.subset_ts import SubsetTsPipeline
 from emwrap.base.wizards import to_bool, to_float
 
@@ -430,7 +431,7 @@ class ApplyMaskPipeline(SubsetTsPipeline):
         # Tomograms processed at the same time (processes); 'cpus' is also
         # what the queue reserves (job_resources.count_job_cpus)
         try:
-            self.cpus = max(1, int(str(a.get('cpus') or 1).split('x')[0]))
+            self.cpus = max(1, count_job_cpus(a) if a.get('cpus') else 1)
         except ValueError:
             raise Exception(f"'cpus' should be a number of processes, got {a.get('cpus')!r}.")
         self.excludedTiltsMap = {}
