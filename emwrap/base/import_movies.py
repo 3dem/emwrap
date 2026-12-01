@@ -24,7 +24,7 @@ import threading
 from datetime import datetime
 
 from emtools.utils import Color, Pretty, Path, FolderManager
-from emtools.metadata import Acquisition, StarFile, RelionStar, Table
+from emtools.metadata import Acquisition, StarFile, RelionStar, Table, EPU
 
 from emwrap.base import ProcessingPipeline
 
@@ -89,13 +89,6 @@ class ImportMoviesPipeline(ProcessingPipeline):
                     return p
             return 'None'
 
-        if self.pattern.endswith('EER.eer'):
-            suffix = '_EER.eer'
-        elif self.pattern.endswith('fractions.tiff'):
-            suffix = '_fractions.tiff'
-        else:
-            suffix = Path.getExt(self.pattern)
-
         # Keep monitoring for new files until the time expires
         while (now - lastUpdate).seconds < self.wait['timeout']:
             now = datetime.now()
@@ -139,8 +132,7 @@ class ImportMoviesPipeline(ProcessingPipeline):
                             sf.flush()
                             unwritten = 0
                         allMovies.add(fn)
-                        absXml = absFn.replace(suffix, '.xml')
-
+                        absXml = self.movieXml(absFn)
                         if os.path.exists(absXml):
                             shutil.copy(absXml, xmlFolder.join(f'{newPrefix}.xml'))
                         if gs not in copiedGs:
@@ -158,6 +150,16 @@ class ImportMoviesPipeline(ProcessingPipeline):
 
         self.log(f"Exiting, no new files detected in: "
                  f"{Color.warn(Pretty.delta(now - lastUpdate))}", flush=True)
+
+    @staticmethod
+    def movieXml(movieFn):
+        """ EPU xml file of a movie (e.g. FoilHole_..._fractions.tiff ->
+        FoilHole_....xml), or the movie path with the .xml extension for
+        other names. It is taken from the movie name, not from the input
+        pattern, that might be a glob (e.g. '*fractions.*'). """
+        folder, name = os.path.split(movieFn)
+        xmlName = EPU.get_movie_xml(name) or os.path.splitext(name)[0] + '.xml'
+        return os.path.join(folder, xmlName)
 
     def _opticsTable(self):
         """ Optics table with gain and dose per frame, so they are
