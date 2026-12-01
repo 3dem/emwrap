@@ -15,6 +15,7 @@
 # **************************************************************************
 
 import argparse
+import json
 import os
 import sys
 import unittest
@@ -39,8 +40,21 @@ class TestData(unittest.TestCase):
             'empiar_id': 10164,
             # RELION STA tutorial: TS_01, TS_03, TS_43, TS_45, TS_54
             'tilt_series': ['01', '03', '43', '45', '54'],
+        },
+        'ApofEmpiar11273': {
+            # Mouse apoferritin, Krios G4 + SelectrisX + Falcon4i, EER frames.
+            # Full dataset: 100 tilt series x 33 tilts (~150 GB)
+            'empiar_id': 11273,
+            'gain': '20220603_190849_EER_GainReference.gain',
+            # Subtomogram average obtained from this dataset, used as reference
+            'emdb_id': 16032,
         }
     }
+
+    # Written in the dataset folder once a download finishes successfully.
+    # It stores the dataset definition, so later downloads of the same
+    # definition are skipped without contacting the server.
+    COMPLETE_MARKER = '.download_complete.json'
 
     @classmethod
     def get_root(cls):
@@ -119,6 +133,42 @@ class TestData(unittest.TestCase):
                     'frames', f'TS_{ts}_*.mrc', frames_dir)
 
     @classmethod
+    def _download_ApofEmpiar11273(cls, path):
+        """Download the full ApofEmpiar11273 dataset."""
+        dataset = cls.datasets_map['ApofEmpiar11273']
+
+        print(f"Downloading full EMPIAR-{dataset['empiar_id']} dataset")
+        with EmpiarDownloader(dataset['empiar_id']) as downloader:
+            downloader.download_file(f"frames/{dataset['gain']}", path)
+            print("Downloading mdoc files")
+            downloader.download_pattern(
+                'mdoc', '*.mrc.mdoc', os.path.join(path, 'mdoc'))
+            # Frame names look like Position_1_001[0.00]_EER.eer
+            print("Downloading EER frames")
+            downloader.download_pattern(
+                'frames', '*_EER.eer', os.path.join(path, 'frames'))
+
+        print(f"Downloading EMD-{dataset['emdb_id']} map")
+        with EmdbDownloader(dataset['emdb_id']) as downloader:
+            downloader.download_map(path)
+
+    @classmethod
+    def _read_complete_marker(cls, download_path):
+        marker = os.path.join(download_path, cls.COMPLETE_MARKER)
+        try:
+            with open(marker) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return None
+
+    @classmethod
+    def is_dataset_complete(cls, name, download_path):
+        """Return True if the dataset was fully downloaded to download_path
+        with the current dataset definition."""
+        return (cls._read_complete_marker(download_path) ==
+                {'name': name, 'dataset': cls.datasets_map[name]})
+
+    @classmethod
     def list_datasets(cls):
         """List all available test datasets."""
         print(Color.bold(">>> Available datasets:"))
@@ -126,7 +176,7 @@ class TestData(unittest.TestCase):
             print(Color.green(f"  {name}"))
 
     @classmethod
-    def download_dataset(cls, name, download_root=None):
+    def download_dataset(cls, name, download_root=None, force=False):
         """Download a single test dataset."""
         if name not in cls.datasets_map:
             raise ValueError(f"Dataset {name} not found")
@@ -134,11 +184,20 @@ class TestData(unittest.TestCase):
         if download_root is None:
             download_root = cls.get_testdata_root()
         download_path = os.path.join(download_root, name)
+        if not force and cls.is_dataset_complete(name, download_path):
+            print(f"Dataset {name} is already complete in {download_path}, "
+                  f"skipping download (use --force to check again)")
+            return
+
         print(f"Downloading dataset {name} to {download_path}")
-        if not os.path.exists(download_path):
-            os.makedirs(download_path)
+        os.makedirs(download_path, exist_ok=True)
+        # Existing files are skipped and partial ones resumed by wget
         download_method = getattr(cls, f"_download_{name}")
         download_method(download_path)
+
+        with open(os.path.join(download_path, cls.COMPLETE_MARKER), 'w') as f:
+            json.dump({'name': name, 'dataset': cls.datasets_map[name]}, f, indent=2)
+        print(f"Dataset {name} download complete")
 
     @classmethod
     def run_from_args(cls, args):
@@ -151,7 +210,8 @@ class TestData(unittest.TestCase):
                 download_root = None
             else:
                 name, download_root = args.download
-            cls.download_dataset(name, download_root=download_root)
+            cls.download_dataset(name, download_root=download_root,
+                                 force=args.force)
 
     @classmethod
     def set_args(cls, parser):
@@ -161,6 +221,10 @@ class TestData(unittest.TestCase):
         parser.add_argument(
             '--download', '-d', metavar=('NAME', 'PATH'), nargs='*',
             help='Download a test dataset to PATH/NAME (default: $ROOT/testdata/NAME).')
+        parser.add_argument(
+            '--force', '-f', action='store_true',
+            help='Check every file against the server even if the dataset '
+                 'was already fully downloaded.')
 
     @classmethod
     def get_args(cls):
