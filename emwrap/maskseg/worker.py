@@ -14,7 +14,7 @@
 # *
 # **************************************************************************
 """
-Volume work of emw-mask-train / emw-mask-predict, run in the MASKSEG
+Volume work of emw-maskseg, run in the MASKSEG
 environment (numpy, scipy, mrcfile, SimpleITK, nnU-Net v2). Standalone: it
 does not import emwrap, so it runs with the environment's python:
 

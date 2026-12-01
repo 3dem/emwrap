@@ -23,7 +23,7 @@
                             "label": "Apply mask?",
                             "paramClass": "BooleanParam",
                             "default": false,
-                            "help": "Search only inside the mask of each input tomogram (--tomogram-mask): pytom-match-pick skips the subvolumes with no voxel > 0 in the mask, and extracts the particles only where it is > 0.\n\nThe masks are those of the input tomograms (the emwTomoMask column, on the tomogram grid): to use masks, run emw-apply-mask (or emw-mask-predict / emw-mask-draw) on the tomograms first and pick on its output.\n\nA tomogram without a mask is searched whole (no mask in its command, and the log lists them). A mask that is not the size of its tomogram is an error (that tomogram fails). No: the whole tomograms are searched."
+                            "help": "Search only inside the mask of each input tomogram (--tomogram-mask): pytom-match-pick skips the subvolumes with no voxel > 0 in the mask, and extracts the particles only where it is > 0.\n\nThe masks are those of the input tomograms (the emwTomoMask column, on the tomogram grid): to use masks, run emw-apply-mask (or emw-maskseg / emw-mask-draw) on the tomograms first and pick on its output.\n\nA tomogram without a mask is searched whole (no mask in its command, and the log lists them). A mask that is not the size of its tomogram is an error (that tomogram fails). No: the whole tomograms are searched."
                         },
                         {
                             "name": "pytom.template",

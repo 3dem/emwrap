@@ -14,7 +14,8 @@
 # *
 # **************************************************************************
 """
-Tomogram masks by segmentation (nnU-Net v2): emw-mask-train learns the masks
-of some tomograms (e.g. nuclear-region masks), emw-mask-predict makes them
-for other tomograms of the same dataset. See common.py.
+Tomogram masks by segmentation (nnU-Net v2): emw-maskseg learns the masks
+drawn or accepted on some tomograms (e.g. nuclear-region masks) and makes
+them for the other tomograms of the same dataset. See maskseg.py and
+common.py.
 """

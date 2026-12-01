@@ -14,8 +14,10 @@
 # *
 # **************************************************************************
 """
-emw-mask-train / emw-mask-predict helpers: sessions, splits, trainers and
-the volume work of worker.py (grid, resampling, prepare / postprocess).
+emw-maskseg: sessions, splits, trainers, the flow of the job (training masks
+drawn or accepted, training, prediction of the others; with nnU-Net and the
+worker replaced by fakes) and the volume work of worker.py (grid,
+resampling, prepare / postprocess).
 
     python -m unittest emwrap.tests.test_maskseg
 
@@ -95,7 +97,7 @@ class TestMaskSegCommon(unittest.TestCase):
 
     def test_predict_limits(self):
         from types import SimpleNamespace
-        from emwrap.maskseg.mask_predict import MaskPredictPipeline as P
+        from emwrap.maskseg.maskseg import MaskSegJob as P
         job = SimpleNamespace(uncertainLimit=None, disagreementLimit=None,
                               LIMITS_ONE_MODEL=P.LIMITS_ONE_MODEL, LIMITS_FOLDS=P.LIMITS_FOLDS)
         one, folds = [{'disagreement': None}], [{'disagreement': 0.3}]
@@ -109,6 +111,262 @@ class TestMaskSegCommon(unittest.TestCase):
         self.assertEqual(trainer_name('1000'), 'nnUNetTrainer')
         with self.assertRaises(Exception):
             trainer_name(123)
+
+
+def _mrc(path, data, angpix=10.0):
+    import mrcfile
+    with mrcfile.new(path, overwrite=True) as mrc:
+        mrc.set_data(np.asarray(data))
+        mrc.voxel_size = angpix
+
+
+# 8 tomograms of 40 x 40 x 20 voxels, of two sessions; S1_Position_1 to 3
+# have an input mask
+MASKSEG_DIMS = [40, 40, 20]
+MASKSEG_NAMES = [f'S{1 + i // 4}_Position_{i + 1}' for i in range(8)]
+
+
+@unittest.skipUnless(HAS_EMWRAP, 'emwrap (emtools) not available')
+class TestMaskSegJob(unittest.TestCase):
+    """ The flow of emw-maskseg, with the tools (nnU-Net, worker.py) faked. """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cwd = os.getcwd()
+        os.chdir(self.tmp.name)
+        os.makedirs('Input')
+        lines = ['', 'data_global', '', 'loop_'] + [f'_{c}' for c in (
+            'rlnTomoName', 'rlnTomoTiltSeriesPixelSize', 'rlnTomoTomogramBinning',
+            'rlnTomoSizeX', 'rlnTomoSizeY', 'rlnTomoSizeZ', 'rlnTomoReconstructedTomogram',
+            'emwTomoMask')]
+        base = np.zeros(MASKSEG_DIMS[::-1], np.int8)
+        base[:, :, :20] = 1
+        for i, n in enumerate(MASKSEG_NAMES):
+            _mrc(f'Input/{n}.mrc', np.zeros(MASKSEG_DIMS[::-1], np.float32))
+            mask = 'None'
+            if i < 3:
+                mask = f'Input/{n}_mask.mrc'
+                _mrc(mask, base)
+            lines.append(f'{n} 1.0 10.0 400 400 200 Input/{n}.mrc {mask}')
+        with open('Input/tomograms.star', 'w') as f:
+            f.write('\n'.join(lines) + '\n')
+
+    def tearDown(self):
+        os.chdir(self.cwd)
+        self.tmp.cleanup()
+
+    def _job(self, out='Job', **kwargs):
+        from emwrap.maskseg.maskseg import MaskSegJob
+        args = {'input_tomograms': 'Input/tomograms.star', 'launcher_maskseg': '/usr/bin/env',
+                'cpus': 1,
+                'train.folds': '1', 'train.val_fraction': 40}
+        args.update(kwargs)
+        os.makedirs(out, exist_ok=True)
+        job = MaskSegJob(args, os.path.abspath(out))
+        calls = []
+
+        def runTool(label, toolArgs, env=None):
+            calls.append(label)
+            if label == 'plan_and_preprocess':
+                os.makedirs(os.path.join(job.nnunetDirs['nnUNet_preprocessed'],
+                                         'Dataset501_TomoMask'))
+            elif label.startswith('train_fold'):
+                os.makedirs(job._resultsDir(), exist_ok=True)
+
+        def runWorker(label, command, tasks):
+            calls.append(label)
+            if command == 'prepare':
+                return [{'case': t['case'], 'fraction': 0.3,
+                         'tomo_dims_zyx': MASKSEG_DIMS[::-1]} for t in tasks]
+            if command == 'evaluate':
+                return [{'case': t['case'], 'tomo': t['tomo'], 'dice': 0.9,
+                         'boundary_A': 100.0} for t in tasks]
+            for t in tasks:  # postprocess: the predicted masks
+                _mrc(t['mask'], np.ones(MASKSEG_DIMS[::-1], np.int8))
+            return [{'tomo': t['tomo'], 'fraction': 0.3, 'uncertain_ratio': 0.1,
+                     'disagreement': None} for t in tasks]
+
+        job.runTool, job.runWorker = runTool, runWorker
+        return job, calls
+
+    @staticmethod
+    def _masks(out='Job'):
+        from emtools.metadata import StarFile
+        t = StarFile.getTableFromFile('global', f'{out}/tomograms.star')
+        return {r.rlnTomoName: r.emwTomoMask for r in t}
+
+    def _drawings(self):
+        """ 3 drawn, 2 accepted (their input masks) and one set to no mask. """
+        import json
+        N = MASKSEG_NAMES
+        square = 'z10: 10,10 30,10 30,30 10,30'
+        return json.dumps(
+            [{'tomo': N[0], 'mode': 'accept', 'borders': '', 'contours': ''},
+             {'tomo': N[1], 'mode': 'accept', 'borders': '', 'contours': ''},
+             {'tomo': N[3], 'mode': 'draw', 'borders': '', 'contours': square},
+             {'tomo': N[4], 'mode': 'draw', 'borders': '', 'contours': square},
+             {'tomo': N[5], 'mode': 'draw', 'borders': '', 'contours': square},
+             {'tomo': N[6], 'mode': 'none', 'borders': '', 'contours': ''}])
+
+    def test_train_infer(self):
+        import json
+        N = MASKSEG_NAMES
+        job, calls = self._job(mode='0', drawings=self._drawings())
+        job.prerun()
+        masks = self._masks()
+        # The accepted input masks as they are, the drawn ones, the one set
+        # to no mask, and the others predicted: N[2] (its input mask was not
+        # accepted, replaced) and N[7]
+        self.assertEqual(masks[N[0]], f'Input/{N[0]}_mask.mrc')
+        self.assertFalse(os.path.exists(f'Job/masks/{N[0]}.mrc'))
+        for n in N[3:6]:
+            self.assertEqual(masks[n], f'Job/masks/{n}.mrc')
+        self.assertEqual(masks[N[6]], 'None')
+        for n in (N[2], N[7]):
+            self.assertEqual(masks[n], f'Job/masks/{n}.mrc')
+        with open('Job/infer_cases.json') as f:
+            self.assertEqual([c['tomo'] for c in json.load(f)], [N[2], N[7]])
+        # Trained only on the 5 drawn / accepted ones
+        with open('Job/model.json') as f:
+            self.assertEqual(json.load(f)['trained_on'], [N[0], N[1], N[3], N[4], N[5]])
+        self.assertEqual(calls, ['prepare', 'plan_and_preprocess', 'train_fold0', 'evaluate',
+                                 'prepare_infer', 'predict_fold0', 'postprocess'])
+        self.assertTrue(os.path.exists('Job/confidence.json'))
+        nodes = open('Job/RELION_OUTPUT_NODES.star').read()
+        self.assertIn('Job/model.json', nodes)
+        self.assertIn('Job/tomograms.star', nodes)
+
+    def test_train_only(self):
+        N = MASKSEG_NAMES
+        job, calls = self._job(mode='1', drawings=self._drawings())
+        job.prerun()
+        masks = self._masks()
+        # The others keep their input mask (N[2]) or have none (N[7])
+        self.assertEqual(masks[N[2]], f'Input/{N[2]}_mask.mrc')
+        self.assertEqual(masks[N[7]], 'None')
+        self.assertEqual(masks[N[3]], f'Job/masks/{N[3]}.mrc')
+        self.assertNotIn('postprocess', calls)
+        # Not enough training tomograms; no drawings
+        import json
+        few = json.dumps(json.loads(self._drawings())[:3])
+        with self.assertRaisesRegex(Exception, 'at least 5'):
+            self._job(out='Job2', mode='1', drawings=few)[0].prerun()
+        with self.assertRaisesRegex(Exception, 'drawn or accepted'):
+            self._job(out='Job3', mode='1', drawings='[]')[0].prerun()
+
+    def test_input_masks(self):
+        # 'Draw the training masks?' No: trained on the masks of the input
+        # tomograms, e.g. the output of a job that drew them
+        N = MASKSEG_NAMES
+        with self.assertRaisesRegex(Exception, 'at least 5'):  # Only 3 input masks
+            self._job(mode='1', draw_masks='No')[0].prerun()
+        self._job(mode='1', drawings=self._drawings())[0].prerun()  # 6 masks
+        import json
+        job, calls = self._job(out='Job2', mode='0', draw_masks='No',
+                               input_tomograms='Job/tomograms.star',
+                               drawings=self._drawings())  # Ignored
+        job.prerun()
+        with open('Job2/model.json') as f:
+            self.assertEqual(json.load(f)['trained_on'], N[:6])
+        self.assertNotIn('drawn.json', os.listdir('Job2'))
+        masks = self._masks('Job2')
+        # The training masks as they were, the others (without a mask) predicted
+        self.assertEqual(masks[N[3]], f'Job/masks/{N[3]}.mrc')
+        for n in N[6:]:
+            self.assertEqual(masks[n], f'Job2/masks/{n}.mrc')
+        with self.assertRaisesRegex(Exception, 'have no masks'):
+            self._job(out='Job3', mode='1', draw_masks='No',
+                      input_tomograms=self._noMasksStar())[0].prerun()
+
+    def _noMasksStar(self):
+        with open('Input/tomograms.star') as f:
+            text = f.read()
+        for n in MASKSEG_NAMES[:3]:
+            text = text.replace(f'Input/{n}_mask.mrc', 'None')
+        with open('Input/no_masks.star', 'w') as f:
+            f.write(text)
+        return 'Input/no_masks.star'
+
+    def test_infer_only(self):
+        N = MASKSEG_NAMES
+        self._job(mode='1', drawings=self._drawings())[0].prerun()
+        with self.assertRaisesRegex(Exception, 'select the model'):
+            self._job(out='Job2', mode='2')
+        # Only the tomograms without a mask (the default), then all
+        job, calls = self._job(out='Job2', mode='2', **{'infer.model': 'Job/model.json'})
+        job.prerun()
+        masks = self._masks('Job2')
+        self.assertEqual(masks[N[0]], f'Input/{N[0]}_mask.mrc')
+        self.assertEqual(masks[N[7]], f'Job2/masks/{N[7]}.mrc')
+        self.assertEqual(calls, ['prepare_infer', 'predict_fold0', 'postprocess'])
+        self.assertFalse(os.path.exists('Job2/model.json'))
+        job, _ = self._job(out='Job3', mode='2', **{'infer.model': 'Job',
+                                                     'infer.only_missing': 'No'})
+        job.prerun()
+        self.assertEqual(self._masks('Job3')[N[0]], f'Job3/masks/{N[0]}.mrc')
+
+    def test_run_tool(self):
+        # The commands really run with the launcher (batch_execute): here
+        # /usr/bin/env, so the 'env VAR=value' arguments of nnunetEnv work
+        from emtools.jobs import Args
+        from emwrap.maskseg.maskseg import MaskSegJob
+        os.makedirs('Job', exist_ok=True)
+        job = MaskSegJob({'input_tomograms': 'Input/tomograms.star', 'mode': '2', 'cpus': 3,
+                          'infer.model': 'x', 'launcher_maskseg': '/usr/bin/env'},
+                         os.path.abspath('Job'))
+        self.assertEqual(job._get_launcher(), '/usr/bin/env')
+        env = job.nnunetEnv(gpu=0)
+        self.assertEqual(list(env)[0], 'env')
+        self.assertIn('nnUNet_n_proc_DA=3', env)
+        self.assertIn(f"nnUNet_raw={os.path.abspath('Job/nnUNet_raw')}", env)
+        test = 'test "$nnUNet_n_proc_DA" = 3 -a -n "$CUDA_VISIBLE_DEVICES" && echo ran in $PWD'
+        log = job.runTool('check_env', Args({'sh': '', '-c': test}), env=env)
+        self.assertTrue(log.endswith('Job/logs/check_env.log'))
+        with open(log) as f:
+            self.assertIn(f'ran in {os.getcwd()}', f.read())  # The project folder
+        with self.assertRaisesRegex(Exception, 'exit code'):
+            job.runTool('fails', Args({'false': ''}))
+        self.assertIn('check_env', job.info['batches'])
+        # The worker command: python worker.py <command> TASKS -o OUT -j N
+        seen = []
+        job.runTool = lambda label, args, env=None: (
+            seen.append(args.toList()), open(args['-o'], 'w').write('[1]'))
+        self.assertEqual(job.runWorker('prepare', 'prepare', [{'case': 'c'}]), [1])
+        cmd = seen[0]
+        self.assertEqual((cmd[0], os.path.basename(cmd[1]), cmd[2]), ('python', 'worker.py', 'prepare'))
+        self.assertEqual(cmd[3:], [os.path.abspath('Job/prepare.json'), '-o',
+                                   os.path.abspath('Job/prepare_results.json'), '-j', '3'])
+
+    def test_wizard(self):
+        from emtools.utils import FolderManager
+        from emwrap.base.wizards import Wizards, WizardError
+        project = FolderManager(self.tmp.name)
+        N = MASKSEG_NAMES
+        params = {'input_tomograms': 'Input/tomograms.star', 'mode': '0', 'drawings': '[]'}
+        result = Wizards.open(project, 'emw-maskseg', 'mask_draw', params)
+        self.assertEqual(result['ui'], 'MaskDrawWizard')
+        self.assertTrue(result['data']['training'])
+        # An accepted mask is a row; too few for training: a warning
+        applied = Wizards.apply(project, 'emw-maskseg', 'mask_draw', params,
+                                {'drawings': {N[0]: {'mode': 'accept'}, N[1]: {'mode': 'keep'}}})
+        self.assertEqual([(r['tomo'], r['mode']) for r in applied['params']['drawings']],
+                         [(N[0], 'accept')])
+        self.assertTrue(any('at least 5' in w for w in applied['warnings']))
+        with self.assertRaises(WizardError):  # No input mask to accept
+            Wizards.apply(project, 'emw-maskseg', 'mask_draw', params,
+                          {'drawings': {N[7]: {'mode': 'accept'}}})
+        # Only when the job trains
+        with self.assertRaises(WizardError):
+            Wizards.open(project, 'emw-maskseg', 'mask_draw', dict(params, mode='2'))
+        # and draws its training masks
+        with self.assertRaises(WizardError):
+            Wizards.open(project, 'emw-maskseg', 'mask_draw', dict(params, draw_masks='No'))
+        # emw-mask-draw: not a training, nothing to accept
+        self.assertFalse(Wizards.open(project, 'emw-mask-draw', 'mask_draw',
+                                      params)['data']['training'])
+        with self.assertRaises(WizardError):
+            Wizards.apply(project, 'emw-mask-draw', 'mask_draw', params,
+                          {'drawings': {N[0]: {'mode': 'accept'}}})
 
 
 @unittest.skipUnless(HAS_VOLUME_LIBS, 'scipy / SimpleITK / mrcfile not available')

@@ -53,7 +53,7 @@
                     "label": "Exclude masks:",
                     "paramClass": "StringParam",
                     "allowsEmpty": true,
-                    "help": "Optional names of masks not to use, separated by commas (e.g. wrong predictions of emw-mask-predict): tomogram names (rlnTomoName) or mask file names, with or without the extension.\n\nTheir tomograms are then treated as tomograms without a mask (see 'Tomograms without a mask': kept unchanged by default, or left out; with 'Fail' they are left out). The log lists the excluded masks, and the names that are not of any mask."
+                    "help": "Optional names of masks not to use, separated by commas (e.g. wrong predictions of emw-maskseg): tomogram names (rlnTomoName) or mask file names, with or without the extension.\n\nTheir tomograms are then treated as tomograms without a mask (see 'Tomograms without a mask': kept unchanged by default, or left out; with 'Fail' they are left out). The log lists the excluded masks, and the names that are not of any mask."
                 }
             ]
         },

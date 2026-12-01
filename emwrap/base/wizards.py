@@ -759,7 +759,7 @@ def _tomogram_header(path):
 
 
 def _read_confidence(folder):
-    """ {tomoName: confidence} of the confidence.json of emw-mask-predict in
+    """ {tomoName: confidence} of the confidence.json of emw-maskseg in
     folder, or {}. """
     import json
     path = os.path.join(folder, 'confidence.json')
@@ -778,7 +778,7 @@ class MaskDrawWizard(Wizard):
     checks the drawings: the masks are computed by the job (in parallel).
 
     Inputs (from the adaptor):
-        tomograms: tomograms.star (required), e.g. of emw-mask-predict, or
+        tomograms: tomograms.star (required), e.g. of emw-maskseg, or
             an optimisation_set.star (TomoCoordinates / TomoParticles): its
             tomograms, with the coordinates shown over them
         drawings: the rows of the drawings table (mask_draw.COLUMNS)
@@ -788,7 +788,7 @@ class MaskDrawWizard(Wizard):
         with the coordinates of the tomogram in 'coordinates', if any),
         name, path, mask (input mask or None), dimensions, angpix,
         coordinates (the optimisation set or None), and flag / confidence
-        of emw-mask-predict (its confidence.json next to the tomograms.star,
+        of emw-maskseg (its confidence.json next to the tomograms.star,
         if any).
     Outputs (from the UI): drawings, {tomoName: {mode,
         contours: [{axis, index, points}], borders: [{side, axis, index,
@@ -796,6 +796,9 @@ class MaskDrawWizard(Wizard):
     """
     ui = 'MaskDrawWizard'
     label = 'Draw tomogram masks'
+    # The masks are for a training (MaskSegWizard): only the drawn and the
+    # accepted ones are used, and the input masks can be accepted as they are
+    training = False
 
     def _tomograms(self, starPath, coordinates=None):
         from .mask_draw import tomogram_rows, _Row
@@ -862,7 +865,7 @@ class MaskDrawWizard(Wizard):
             drawings[name] = {'mode': d['mode'], 'contours': d['contours'],
                               'borders': d['borders']}
         return {'inputs': {'drawings': drawings},
-                'data': {'tomograms': tomograms},
+                'data': {'tomograms': tomograms, 'training': self.training},
                 'warnings': warnings}
 
     def _drawing(self, t, values):
@@ -875,6 +878,9 @@ class MaskDrawWizard(Wizard):
             raise WizardError(e.args[0])
         if d['mode'] == 'keep' and not d['borders']:
             return None
+        if d['mode'] == 'accept' and not self.training:
+            raise WizardError(f"{t['name']}: masks are accepted only for a training "
+                              f"(emw-maskseg).")
         if d['mode'] in BASE_MODES and not t['mask']:
             raise WizardError(f"{t['name']}: mode '{d['mode']}' needs an input mask, "
                               f"the tomogram has none.")
@@ -898,8 +904,26 @@ class MaskDrawWizard(Wizard):
                 rows.append(drawing_row(t['name'], d))
         if errors:
             raise WizardError(errors)
-        return {'outputs': {'drawings': rows},
-                'warnings': [] if rows else ["No tomogram was drawn."]}
+        return {'outputs': {'drawings': rows}, 'warnings': self._warnings(rows)}
+
+    def _warnings(self, rows):
+        return [] if rows else ["No tomogram was drawn."]
+
+
+class MaskSegWizard(MaskDrawWizard):
+    """ The training masks of emw-maskseg, drawn as in MaskDrawWizard (the
+    same UI, with data 'training': True): only the tomograms with a drawn or
+    an accepted mask are used for training, so an input mask can also be
+    accepted as it is (mode 'accept', a row of the table). """
+    training = True
+
+    def _warnings(self, rows):
+        from emwrap.maskseg.maskseg import MIN_TRAINING
+        n = sum(1 for r in rows if r['mode'] != 'none')
+        if n >= MIN_TRAINING:
+            return []
+        return [f"{n} tomogram{'s' if n != 1 else ''} with a drawn or accepted mask: at "
+                f"least {MIN_TRAINING} are needed for training."]
 
 
 class MaskDrawAdaptor(WizardAdaptor):
@@ -919,3 +943,20 @@ class MaskDrawAdaptor(WizardAdaptor):
 
     def fromWizard(self, outputs, params):
         return {'drawings': outputs['drawings']}
+
+
+class MaskSegAdaptor(MaskDrawAdaptor):
+    """ emw-maskseg <-> MaskSegWizard: the training masks (the 'drawings'
+    TableParam), only when the job trains and draws its training masks
+    ('draw_masks'). """
+    wizard = MaskSegWizard
+
+    def toWizard(self, params):
+        from emwrap.maskseg.maskseg import MODE_INFER
+        if str(params.get('mode', '') or '0').strip() == str(MODE_INFER):
+            raise WizardError("The masks are drawn or accepted for the training: choose "
+                              "'Train & Infer' or 'Train only'.")
+        if not to_bool(params.get('draw_masks', True)):
+            raise WizardError("The training uses the masks of the input tomograms: set "
+                              "'Draw the training masks?' to Yes to draw or accept them.")
+        return MaskDrawAdaptor.toWizard(self, params)

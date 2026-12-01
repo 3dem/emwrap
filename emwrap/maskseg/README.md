@@ -1,14 +1,14 @@
-# maskseg: the environment of emw-mask-train and emw-mask-predict
+# maskseg: the environment of emw-maskseg
 
-`emw-mask-train` and `emw-mask-predict` train and apply an
+`emw-maskseg` trains and applies an
 [nnU-Net v2](https://github.com/MIC-DKFZ/nnUNet) model of tomogram masks
-(e.g. the nuclear region). This folder has their emwrap code. The heavy work
+(e.g. the nuclear region). This folder has its emwrap code. The heavy work
 runs in a separate Python environment, called `maskseg` here. emwrap runs it
 through the `MASKSEG` launcher.
 
 | File | Runs in | What it does |
 |---|---|---|
-| `mask_train.py`, `mask_predict.py`, `common.py` | the emwrap environment | the jobs: prepare the tasks, run the tools with the launcher, collect the results |
+| `maskseg.py`, `common.py` | the emwrap environment | the job: draw the training masks, prepare the tasks, run the tools with the launcher, collect the results |
 | `worker.py` | the `maskseg` environment | volume work: put tomograms and masks on the working grid, evaluate the predictions, write the masks, probabilities, previews and confidence |
 | `nnUNetv2_plan_and_preprocess`, `nnUNetv2_train`, `nnUNetv2_predict` | the `maskseg` environment | nnU-Net's commands |
 
@@ -48,9 +48,9 @@ Tested versions:
 | mrcfile | 1.5.4 |
 | matplotlib | 3.11.2 (previews) |
 
-Keep nnU-Net at a tested version. The jobs call its commands, its trainers
+Keep nnU-Net at a tested version. The job calls its commands, its trainers
 (`nnUNetTrainer_<N>epochs`) and its planners (`nnUNetPlannerResEncM`), and
-they read its output folders, all of which can change between versions.
+it reads its output folders, all of which can change between versions.
 
 Check the environment on a GPU node:
 
@@ -68,7 +68,7 @@ example `scripts/maskseg.sh`, with the path of your conda:
 ```bash
 #!/bin/bash
 # Launcher of the 'maskseg' conda env (nnU-Net v2, PyTorch) for the
-# emw-mask-train / emw-mask-predict jobs
+# emw-maskseg job
 source /path/to/miniforge3/etc/profile.d/conda.sh
 conda activate maskseg
 
@@ -100,16 +100,16 @@ When that field is empty, the job uses the `MASKSEG` launcher of
   `nnUNet_preprocessed`, `nnUNet_results`) in its job folder and sets their
   variables, and `nnUNet_n_proc_DA` (the *Threads* of the form), itself. Do
   not set them in the launcher.
-- **GPUs.** Training and prediction need a GPU: run the jobs on a GPU queue.
+- **GPUs.** Training and prediction need a GPU: run the job on a GPU queue.
   Each fold trains on one GPU, and the job uses the GPUs the queue gives it
   (`CUDA_VISIBLE_DEVICES`).
-- **Tests.** `emwrap/tests/test_maskseg.py` has the tests of the jobs (they
+- **Tests.** `emwrap/tests/test_maskseg.py` has the tests of the job (they
   need emwrap) and of `worker.py` (they need scipy, SimpleITK and mrcfile),
   each skipped without its packages:
-  - jobs, in the emwrap environment:
+  - the job, in the emwrap environment:
     `python -m unittest emwrap.tests.test_maskseg`
   - `worker.py`, in the `maskseg` environment (the file itself, not the
     `emwrap.tests` package, which imports emwrap):
     `scripts/maskseg.sh python emwrap/tests/test_maskseg.py`
 - **Logs.** Each command logs to `logs/<step>.log` in the job folder. A failing
-  step stops the job, which shows the end of that log.
+  step stops the job, and its error names that log.

@@ -33,7 +33,9 @@ The wizards so far:
 - `MaskDrawWizard`: one mask per tomogram drawn with contours on Z slices
   and the borders of the lamella (lines on Y / X slices), from scratch or
   correcting the input masks, used by `emw-mask-draw`; the wizard only
-  draws, the job computes the masks (in parallel).
+  draws, the job computes the masks (in parallel). `MaskSegWizard`: the
+  same for the training masks of `emw-maskseg` (only the drawn and the
+  accepted masks are used).
 
 ## Architecture
 
@@ -381,7 +383,7 @@ them) and emflow displays them.
 ## Example: MaskDrawWizard
 
 - **Job** (`emwrap/base/mask_draw.py`, `emw-mask-draw`): input tomograms
-  (Tomograms, e.g. of emw-mask-predict; or TomoCoordinates / TomoParticles,
+  (Tomograms, e.g. of emw-maskseg; or TomoCoordinates / TomoParticles,
   `tomograms_star`: the masks are of their tomograms, the coordinates are
   only shown by the wizard) and the `drawings` `TableParam`, one
   row per drawn tomogram: `tomo`, `mode` (`draw`: the region of the
@@ -420,6 +422,16 @@ them) and emflow displays them.
   tools.
 - **Adaptor** (`MaskDrawAdaptor`): the wand is on the `drawings` table; OK
   sets its rows.
+- **Training masks** (`MaskSegWizard`, `MaskSegAdaptor`, `emw-maskseg`): the
+  same wizard and UI for the masks a model is trained on, with data
+  `training: true`. Only the tomograms with a drawn or an accepted mask are
+  used, so the UI also offers the mode `accept` (the input mask as it is: a
+  row of the table, not written again by the job) and says so; `finalize()`
+  warns below 5 training tomograms. The adaptor refuses to open with
+  `mode` 2 (Infer only) or with `draw_masks` No (the job then trains on
+  the masks of the input tomograms), and the form shows the table only
+  when the job trains and draws its masks. The job draws the masks with the same code as `emw-mask-draw`
+  (`mask_draw.MaskDrawer`). In `MaskDrawWizard` itself `accept` is an error.
 
 ## Tests
 
