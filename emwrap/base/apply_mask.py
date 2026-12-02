@@ -232,30 +232,51 @@ def index_map(nOut, angpixOut, nIn, angpixIn):
     return idx
 
 
-def positions_to_voxels(pos, dims, angpix):
-    """ The mask voxels (N x 3: x, y, z) of positions (N x 3, A from the
-    center), -1 rows for those outside the mask box (dims: X, Y, Z). """
-    vox = np.floor(np.asarray(pos, dtype=np.float64) / angpix
-                   + np.asarray(dims, dtype=np.float64) / 2 + 0.5).astype(np.int64)
+def coordinates_to_voxels(coords, dims):
+    """ The voxels (N x 3: x, y, z) of coordinates in voxels (N x 3, voxel i
+    is centered at the coordinate i): floor(c + 0.5), so a coordinate at
+    i + 0.5 is of the voxel i + 1. -1 rows for those outside of the box
+    (dims: X, Y, Z). The one rule of the jobs and of the viewers (EMhub). """
+    vox = np.floor(np.asarray(coords, dtype=np.float64) + 0.5).astype(np.int64)
     outside = ((vox < 0) | (vox >= np.asarray(dims))).any(axis=1)
     vox[outside] = -1
     return vox
 
 
+def positions_to_coordinates(pos, dims, angpix):
+    """ The coordinates in voxels of positions (N x 3, A from the center)
+    in a box of dims (X, Y, Z) voxels of angpix A. """
+    return (np.asarray(pos, dtype=np.float64) / angpix
+            + np.asarray(dims, dtype=np.float64) / 2)
+
+
+def positions_to_voxels(pos, dims, angpix):
+    """ The mask voxels (N x 3: x, y, z) of positions (N x 3, A from the
+    center), -1 rows for those outside the mask box (dims: X, Y, Z). """
+    return coordinates_to_voxels(positions_to_coordinates(pos, dims, angpix), dims)
+
+
 def mask_values(data, pos, angpix):
     """ The mask values at the positions (A from the center), NaN outside
     of the mask box. Only those voxels are read (memory mapped mask). """
-    dims = data.shape[::-1]
-    vox = positions_to_voxels(pos, dims, angpix)
+    return coordinate_mask_values(
+        data, positions_to_coordinates(pos, data.shape[::-1], angpix))
+
+
+def coordinate_mask_values(data, coords):
+    """ The mask values at coordinates in voxels of the mask (N x 3, see
+    coordinates_to_voxels), NaN outside of the mask box. For masks on the
+    tomogram grid these are the tomogram coordinates of the viewers. """
+    vox = coordinates_to_voxels(coords, data.shape[::-1])
     values = np.full(len(vox), np.nan, dtype=np.float64)
     inside = vox[:, 0] >= 0
     if inside.any():
         v = vox[inside]
-        values[inside] = _voxel_values(data, v)
+        values[inside] = voxel_values(data, v)
     return values
 
 
-def _voxel_values(data, vox):
+def voxel_values(data, vox):
     """ The values of the voxels (N x 3: x, y, z) of a mask (z y x). A
     memory mapped mask (read_mask) is read from its file, the Z planes of
     the voxels one by one: page faults of a memory map can take seconds each

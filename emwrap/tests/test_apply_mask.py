@@ -30,8 +30,9 @@ from emtools.metadata import StarFile
 
 from emwrap.base.subset_particles import SubsetParticlesPipeline
 from emwrap.base.apply_mask import (ApplyMaskPipeline, MASK_COLUMN, NO_MASK,
-                                    exclude_masks, index_map, match_masks,
-                                    parse_names, selection)
+                                    coordinates_to_voxels, exclude_masks, index_map,
+                                    match_masks, parse_names, positions_to_voxels,
+                                    selection)
 
 # Tomograms of 20 x 20 x 10 voxels of 10 A (TS pixel 1 A, binning 10)
 TOMOGRAMS_STAR = """
@@ -124,6 +125,16 @@ class TestApplyMaskFunctions(unittest.TestCase):
         # same position, as RELION (ties go up; the last voxel, at the edge
         # of the mask box, is not covered)
         self.assertEqual(index_map(8, 5, 4, 10).tolist(), [0, 1, 1, 2, 2, 3, 3, -1])
+
+    def test_voxels(self):
+        # One rule for the voxel of a coordinate (jobs and viewers): half
+        # voxels go up, also the negative ones (not to the even voxel)
+        c = np.array([[0.5, 1.5, 2.5], [-0.5, 0.49, 3.49], [-0.51, 0, 0], [4, 0, 3.5]])
+        self.assertEqual(coordinates_to_voxels(c, (5, 5, 4)).tolist(),
+                         [[1, 2, 3], [0, 0, 3], [-1, -1, -1], [-1, -1, -1]])
+        # Positions in A from the center of a box of 4 voxels of 10 A
+        self.assertEqual(positions_to_voxels([[-20, -5, 5], [15, 0, -15]], (4, 4, 4), 10).tolist(),
+                         [[0, 2, 3], [-1, -1, -1]])
 
     def test_selection(self):
         v = np.array([0, 0.4, 0.6, 1, np.nan])
