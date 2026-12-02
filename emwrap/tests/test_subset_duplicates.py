@@ -14,8 +14,9 @@
 # *
 # **************************************************************************
 
-""" The 'Remove duplicate particles' mode of emw-subset-ts and the duplicates
-rule of emw-coordinates-compare (no datasets needed):
+""" The 'Remove duplicate / near-edge particles' and 'Random selection of M
+particles' modes of emw-subset-particles (once modes of emw-subset-ts) and the
+duplicates rule of emw-coordinates-compare (no datasets needed):
 
     python -m unittest emwrap.tests.test_subset_duplicates
 """
@@ -29,6 +30,7 @@ import numpy as np
 from emtools.metadata import StarFile
 
 from emwrap.base.coordinates_compare import duplicates
+from emwrap.base.subset_particles import SubsetParticlesPipeline
 from emwrap.base.subset_ts import SubsetTsPipeline
 
 TOMOGRAMS_STAR = """
@@ -94,11 +96,11 @@ class TestSubsetDuplicates(unittest.TestCase):
 
     def _subset(self, distance, score=True, edge=None):
         self._write('Input/particles.star', _particles(ROWS, score))
-        job = SubsetTsPipeline({'input_set': 'Input/optimisation_set.star',
-                                'mode': '5',
-                                'subset_duplicates_distance': distance,
-                                'subset_edge_distance': edge},
-                               os.path.abspath('Subset'))
+        job = SubsetParticlesPipeline({'input_set': 'Input/optimisation_set.star',
+                                       'mode': '1',
+                                       'duplicates_distance': distance,
+                                       'edge_distance': edge},
+                                      os.path.abspath('Subset'))
         job.prerun()
         table = StarFile.getTableFromFile('particles', 'Subset/particles.star')
         return [(r.rlnTomoName, r.rlnCenteredCoordinateXAngst) for r in table]
@@ -142,8 +144,81 @@ class TestSubsetDuplicates(unittest.TestCase):
     def test_bad_distance(self):
         # Neither a duplicates nor an edge distance
         with self.assertRaises(Exception):
-            SubsetTsPipeline({'input_set': 'Input/optimisation_set.star',
-                              'mode': '5'}, os.path.abspath('Subset'))
+            SubsetParticlesPipeline({'input_set': 'Input/optimisation_set.star',
+                                     'mode': '1'}, os.path.abspath('Subset'))
+
+    def test_random(self):
+        self._write('Input/particles.star', _particles(ROWS))
+
+        def _random(n, seed=7):
+            job = SubsetParticlesPipeline({'input_set': 'Input/optimisation_set.star',
+                                           'mode': '0', 'random_particles': n,
+                                           'random_seed': seed},
+                                          os.path.abspath('Subset'))
+            job.prerun()
+            table = StarFile.getTableFromFile('particles', 'Subset/particles.star')
+            tomos = StarFile.getTableFromFile('global', 'Subset/tomograms.star')
+            return ([(r.rlnTomoName, r.rlnCenteredCoordinateXAngst) for r in table],
+                    {r.rlnTomoName for r in tomos})
+
+        picked, tomos = _random(2)
+        self.assertEqual(len(picked), 2)
+        # Only the tomograms of the picked particles, and the same with the seed
+        self.assertEqual(tomos, {t for t, _ in picked})
+        self.assertEqual(_random(2)[0], picked)
+        self.assertEqual(len(_random(5)[0]), 5)
+        with self.assertRaises(Exception):
+            _random(6)
+
+    def test_tomogram_modes(self):
+        # The particles of tomograms chosen by name, as emw-subset-ts
+        self._write('Input/particles.star', _particles(ROWS))
+        self._write('Input/second.star', TOMOGRAMS_STAR.replace(
+            'TS_02 1.0 10.0 1000 1000 100\n', ''))
+
+        def _subset(**args):
+            job = SubsetParticlesPipeline(
+                dict(args, input_set='Input/optimisation_set.star'),
+                os.path.abspath('Subset'))
+            job.prerun()
+            table = StarFile.getTableFromFile('particles', 'Subset/particles.star')
+            tomos = StarFile.getTableFromFile('global', 'Subset/tomograms.star')
+            return ([r.rlnTomoName for r in table], [r.rlnTomoName for r in tomos],
+                    job.info['summary']['kept'])
+
+        self.assertEqual(_subset(mode='3', subset_tomo_names='TS_02'),
+                         (['TS_02'], ['TS_02'], 1))
+        self.assertEqual(_subset(mode='4', subset_match_set='Input/second.star'),
+                         (['TS_01'] * 4, ['TS_01'], 4))
+        self.assertEqual(_subset(mode='5', subset_exclude_set='Input/second.star'),
+                         (['TS_02'], ['TS_02'], 1))
+        for args in ({'mode': '3'}, {'mode': '3', 'subset_tomo_names': 'TS_09'},
+                     {'mode': '4'}):
+            with self.assertRaises(Exception):
+                _subset(**args)
+
+    def test_inputs(self):
+        # Particles only: not a set of tomograms
+        self._write('Input/particles.star', _particles(ROWS))
+        job = SubsetParticlesPipeline({'input_set': 'Input/tomograms.star', 'mode': '0',
+                                       'random_particles': 1}, os.path.abspath('Subset'))
+        with self.assertRaisesRegex(Exception, 'emw-subset-ts'):
+            job.prerun()
+        # The particle modes of emw-subset-ts are in emw-subset-particles
+        for mode in ('3', '5'):
+            with self.assertRaisesRegex(Exception, 'emw-subset-particles'):
+                SubsetTsPipeline({'input_set': 'Input/optimisation_set.star',
+                                  'mode': mode}, os.path.abspath('Subset'))
+        # Also the particles of tomograms chosen by name; tomograms are its job
+        job = SubsetTsPipeline({'input_set': 'Input/optimisation_set.star', 'mode': '0',
+                                'subset_tomo_names': 'TS_02'}, os.path.abspath('Subset'))
+        with self.assertRaisesRegex(Exception, 'emw-subset-particles'):
+            job.prerun()
+        job = SubsetTsPipeline({'input_set': 'Input/tomograms.star', 'mode': '0',
+                                'subset_tomo_names': 'TS_02'}, os.path.abspath('Subset'))
+        job.prerun()
+        table = StarFile.getTableFromFile('global', 'Subset/tomograms.star')
+        self.assertEqual([r.rlnTomoName for r in table], ['TS_02'])
 
 
 if __name__ == '__main__':

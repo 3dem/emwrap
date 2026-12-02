@@ -15,7 +15,10 @@
 # **************************************************************************
 
 """ Apply per-tomogram masks (e.g. segmentations of a compartment) to a set
-of tomograms or to the coordinates / particles picked in them (emw-apply-mask).
+of tomograms (emw-apply-mask): each tomogram gets its selection mask, on its
+own grid. The particles in or outside of the masks are selected by
+emw-subset-particles ('Remove by tomogram mask', which uses process_tomogram
+and the functions of this module).
 
 The masks are MRC files, one per tomogram, matched by name: from a folder
 (any naming, e.g. rec_<tomoName>_mask.mrc) or from the masks of a tomograms
@@ -43,23 +46,22 @@ Excluded masks. Masks can be left out by name ('Exclude masks': tomogram
 or mask file names, separated by commas, e.g. wrong predictions): their
 tomograms are then those without a mask ('Tomograms without a mask').
 
-Selection. A voxel (or coordinate) is inside where the mask is >= the
+Selection. A voxel (or a coordinate, in emw-subset-particles) is inside
+where the mask is >= the
 threshold (soft masks are fine); the selection is the inside, or the outside
 if inverted, plus the uncovered part of the tomogram.
 
 Output:
-    tomograms.star: the tomograms (Tomograms), with the column emwTomoMask,
-        for every kind of input (Tomograms or coordinates / particles):
+    tomograms.star: the tomograms (Tomograms), with the column emwTomoMask:
         masks/<tomoName>.mrc, the selection mask on the tomogram grid (int8,
         1 = selected, the pixel size of the tomogram), e.g. for the viewers
-        or as the tomogram mask of template matching (emw-pytom). Masks of a
+        as the tomogram mask of template matching (emw-pytom) or to select
+        the particles in them (emw-subset-particles). Masks of a
         folder are always written (they may be on another grid, flipped or
         soft); with masks of a tomograms set (already on the tomogram grid)
         'write_masks' No points the column to them instead. None for the
         tomograms without a mask.
-    For TomoCoordinates / TomoParticles inputs: optimisation_set.star with
-        the particles.star of the selected particles (as emw-subset-ts).
-    info.json summary: the counts per tomogram.
+    info.json summary: the masks per tomogram.
 
 The tomograms are processed in 'cpus' processes (one tomogram each, about
 the size of its selection mask in memory), in the order of their names.
@@ -86,13 +88,14 @@ NO_MASK = 'None'  # Value of MASK_COLUMN for a tomogram without a mask
 # mask_source
 SOURCE_FOLDER = 0      # MRC files of a folder, matched by name
 SOURCE_TOMOGRAMS = 1   # emwTomoMask of a tomograms set (this job's output)
-SOURCE_INPUT = 2       # emwTomoMask of the input set's tomograms (e.g. picked
-                       # with them in emw-pytom)
+SOURCE_INPUT = 2       # emwTomoMask of the input tomograms (e.g. to invert
+                       # them or to leave out some)
 
 # no_mask: tomograms without a mask (not masked: kept by default)
 NO_MASK_EXCLUDE = 0    # Left out of the output (with their particles)
 NO_MASK_KEEP = 1       # Kept unchanged (all their particles), the default
 NO_MASK_ERROR = 2      # The job fails
+NO_MASK_CHOICES = (NO_MASK_KEEP, NO_MASK_EXCLUDE, NO_MASK_ERROR)  # default first
 
 
 class MaskError(Exception):
@@ -327,12 +330,54 @@ def check_field_of_view(tomoName, maskDims, maskAngpix, tomoSize, tolerance):
                 "of view' if this is expected.")
 
 
+def mask_params(threshold=0.5, invert=False, **params):
+    """ The selection parameters of process_tomogram (picklable): by
+    default those of masks already on the tomogram grid (emwTomoMask). """
+    p = {'from_folder': False, 'mask_angpix': None, 'flips': '', 'rescale': False,
+         'pixel_tolerance': 0.01, 'check_fov': True, 'fov_tolerance': 0.1,
+         'write_masks': False, 'threshold': threshold, 'invert': invert}
+    p.update(params)
+    return p
+
+
+def tomogram_masks(table, names=None):
+    """ {tomoName: mask} (emwTomoMask, as in the file) of the rows of a
+    tomograms table with a mask (of the tomograms in names, if given).
+    MaskError if the table has no masks column. """
+    if not table.hasColumn(MASK_COLUMN):
+        raise MaskError(f"no masks ({MASK_COLUMN} column)")
+    return {r.rlnTomoName: getattr(r, MASK_COLUMN) for r in table
+            if (names is None or r.rlnTomoName in names)
+            and getattr(r, MASK_COLUMN) != NO_MASK}
+
+
+def set_mask_column(tomoStar, masks):
+    """ Set the emwTomoMask column of a tomograms.star to the masks
+    {tomoName: path} (None for the others). Return the tomograms whose
+    input mask was (replaced by another one, removed). """
+    table = StarFile.getTableFromFile('global', tomoStar)
+    columns = [c for c in table.getColumnNames() if c != MASK_COLUMN]
+    out = Table(columns + [MASK_COLUMN])
+    replaced, removed = [], []
+    for row in table:
+        values = row._asdict()
+        old = values.get(MASK_COLUMN) or NO_MASK
+        new = masks.get(row.rlnTomoName) or NO_MASK
+        if old != NO_MASK and old != new:
+            (removed if new == NO_MASK else replaced).append(row.rlnTomoName)
+        values[MASK_COLUMN] = new
+        out.addRowValues(**values)
+    with StarFile(tomoStar, 'w') as sf:
+        sf.writeTable('global', out, computeFormat='left', timeStamp=True)
+    return replaced, removed
+
+
 def process_tomogram(task):
     """ Apply the mask of one tomogram (in a worker process, see
     ApplyMaskPipeline._results). task: tomo, mask (path), tomo_angpix,
-    dims (X, Y, Z or None), positions ((1-based rows, N x 3 A) or None),
-    output (path of the selection mask to write, or None) and params
-    (ApplyMaskPipeline._maskParams).
+    dims (X, Y, Z or None), positions ((1-based rows, N x 3 A) or None: the
+    particles of emw-subset-particles), output (path of the selection mask
+    to write, or None) and params (mask_params).
 
     Returns {info, text, warnings, kept (0-based rows of the selected
     particles)}, or {error} (e.g. a pixel size mismatch, MaskError). """
@@ -377,7 +422,7 @@ def process_tomogram(task):
             text += f", covers {covered * 100:.1f}% of the tomogram"
         if fraction == 0:
             warnings.append(f"{tomo}: nothing is selected (empty mask?).")
-    elif dims is None:
+    elif dims is None and p.get('write_masks'):
         warnings.append(f"{tomo}: unknown tomogram size, its mask is not written.")
     kept = []
     if task['positions'] is not None:
@@ -395,9 +440,10 @@ def process_tomogram(task):
 # The job
 # --------------------------------------------------------------------------
 class ApplyMaskPipeline(SubsetTsPipeline):
-    """ emw-apply-mask: the selection is made by the masks (see the module
-    doc). The output is written as emw-subset-ts does (_writeSubset), plus
-    the masks column of tomograms.star. """
+    """ emw-apply-mask: the selection masks of a set of tomograms (see the
+    module doc). The output is written as emw-subset-ts does (_writeSubset:
+    the tomograms without a mask can be left out), plus the masks column of
+    tomograms.star. """
     name = 'emw-apply-mask'
 
     def __init__(self, args, output):
@@ -425,8 +471,7 @@ class ApplyMaskPipeline(SubsetTsPipeline):
         self.threshold = 0.5 if self.threshold is None else self.threshold
         self.invert = to_bool(a.get('invert', False))
         self.flips = ''.join(k for k in 'xyz' if to_bool(a.get(f'flip_{k}', False)))
-        self.noMask = self._parseEnum(a.get('no_mask'), 'no_mask',
-                                      (NO_MASK_KEEP, NO_MASK_EXCLUDE, NO_MASK_ERROR))
+        self.noMask = self._parseEnum(a.get('no_mask'), 'no_mask', NO_MASK_CHOICES)
         self.writeMasks = to_bool(a.get('write_masks', True))
         # Tomograms processed at the same time (processes); 'cpus' is also
         # what the queue reserves (job_resources.count_job_cpus)
@@ -436,19 +481,6 @@ class ApplyMaskPipeline(SubsetTsPipeline):
             raise Exception(f"'cpus' should be a number of processes, got {a.get('cpus')!r}.")
         self.excludedTiltsMap = {}
         self.masks = {}  # {tomoName: output mask path}, for the column
-
-    @staticmethod
-    def _parseEnum(value, name, choices):
-        if value is None or str(value).strip() == '':
-            return choices[0]
-        try:
-            v = int(value)
-        except (TypeError, ValueError):
-            v = None
-        if v not in choices:
-            raise Exception(f"Invalid '{name}' value: {value!r}, expected one "
-                            f"of {', '.join(map(str, choices))}.")
-        return v
 
     @staticmethod
     def _parsePercent(value, default, name):
@@ -472,13 +504,12 @@ class ApplyMaskPipeline(SubsetTsPipeline):
                                 "(an emw-apply-mask output).")
             table = self._readGlobalTable(self.projectFile(
                 self._getTomogramsStar(source)))
-            if not table.hasColumn(MASK_COLUMN):
-                raise MaskError(f"{source} has no masks ({MASK_COLUMN} column): use "
-                                "the tomograms of an emw-apply-mask job (or picked "
-                                "in them).")
-            masks = {r.rlnTomoName: self.projectFile(getattr(r, MASK_COLUMN))
-                     for r in table
-                     if r.rlnTomoName in tomoNames and getattr(r, MASK_COLUMN) != NO_MASK}
+            try:
+                masks = {n: self.projectFile(m)
+                         for n, m in tomogram_masks(table, tomoNames).items()}
+            except MaskError as e:
+                raise MaskError(f"{source} has {e}: use tomograms with masks (e.g. "
+                                "of emw-apply-mask, emw-mask-draw or emw-maskseg).")
             self.log(f"Masks from {Color.bold(source)}: "
                      f"{Color.green(len(masks))} of {len(table)} tomograms")
             return masks
@@ -502,11 +533,12 @@ class ApplyMaskPipeline(SubsetTsPipeline):
 
     def _maskParams(self):
         """ The selection parameters of process_tomogram (picklable). """
-        return {'from_folder': self.maskSource == SOURCE_FOLDER,
-                'mask_angpix': self.maskAngpix, 'flips': self.flips,
-                'rescale': self.rescale, 'pixel_tolerance': self.pixelTolerance,
-                'check_fov': self.checkFov, 'fov_tolerance': self.fovTolerance,
-                'threshold': self.threshold, 'invert': self.invert}
+        return mask_params(self.threshold, self.invert,
+                           from_folder=self.maskSource == SOURCE_FOLDER,
+                           mask_angpix=self.maskAngpix, flips=self.flips,
+                           rescale=self.rescale, pixel_tolerance=self.pixelTolerance,
+                           check_fov=self.checkFov, fov_tolerance=self.fovTolerance,
+                           write_masks=self.writeMasks)
 
     def _results(self, tasks):
         """ process_tomogram of each task, in their order: in self.cpus
@@ -526,11 +558,13 @@ class ApplyMaskPipeline(SubsetTsPipeline):
             yield from pool.imap(process_tomogram, tasks)
 
     def _prepareDeselection(self):
-        """ The tomograms (self.subsetNames) and, for particles, the selected
-        ones (self.particleIndexes), by their masks. """
-        from emwrap.base.coordinates_compare import tomo_positions, tomo_geometry
-
-        isSet = RelionStar.isTomoOptimisationSet(self.inputSet)
+        """ The tomograms (self.subsetNames) and their masks (self.masks). """
+        if RelionStar.isTomoOptimisationSet(self.inputSet):
+            raise Exception(
+                "emw-apply-mask takes a set of tomograms (tomograms.star). To "
+                "keep the particles in the masks of their tomograms (or outside "
+                "of them), use emw-subset-particles ('Remove by tomogram mask') "
+                "with the coordinates and the tomograms.star of this job.")
         tomoTable = self._tomogramsTable()
         tomoRows = {r.rlnTomoName: r for r in tomoTable}
         try:
@@ -568,15 +602,6 @@ class ApplyMaskPipeline(SubsetTsPipeline):
                                 "of a tomograms set)."))
             self.writeMasks = True
 
-        positions = {}
-        particlesTable = None
-        if isSet:
-            ptsStar = self._getParticlesStar(self.inputSet)
-            particlesTable = StarFile.getTableFromFile(
-                RelionStar.TOMO_PARTICLES_TABLE, ptsStar)
-            geometry = tomo_geometry(self.projectFile(self._getTomogramsStar(self.inputSet)))
-            positions = tomo_positions(particlesTable, geometry)
-
         self.log(f"Threshold: {Color.bold(self.threshold)}, "
                  f"selection: {Color.bold('outside' if self.invert else 'inside')} "
                  "of the masks"
@@ -584,17 +609,14 @@ class ApplyMaskPipeline(SubsetTsPipeline):
                  + (f", mask pixel size: {Color.bold(self.maskAngpix)} A"
                     if self.maskAngpix else ""))
 
-        kept, perTomo = [], {}
+        perTomo = {}
         keptNames = set()
         params = self._maskParams()
         tasks = []
         for tomoName in sorted(tomoRows):
-            rows = positions.get(tomoName)
             if tomoName not in masks:
                 if self.noMask == NO_MASK_KEEP:
                     keptNames.add(tomoName)
-                    if rows is not None:
-                        kept.extend(rows[0] - 1)
                     self.masks[tomoName] = NO_MASK
                 continue
             row = tomoRows[tomoName]
@@ -612,7 +634,7 @@ class ApplyMaskPipeline(SubsetTsPipeline):
                 out = self.join('masks', f'{tomoName}.mrc')
             tasks.append({'tomo': tomoName, 'mask': masks[tomoName],
                           'tomo_angpix': tomoAngpix, 'dims': dims,
-                          'positions': None if rows is None else (rows[0], rows[1]),
+                          'positions': None,
                           'output': out, 'params': params})
 
         if any(t['output'] for t in tasks):
@@ -630,7 +652,6 @@ class ApplyMaskPipeline(SubsetTsPipeline):
                     os.path.join('masks', f'{tomoName}.mrc'))
             elif self.maskSource != SOURCE_FOLDER:
                 self.masks[tomoName] = self.projectPath(task['mask'])
-            kept.extend(result['kept'])
             self.log(result['text'])
             perTomo[tomoName] = info
             keptNames.add(tomoName)
@@ -640,35 +661,14 @@ class ApplyMaskPipeline(SubsetTsPipeline):
         summary.update(tomograms=len(tomoRows), with_mask=len(perTomo),
                        without_mask=len(missing), threshold=self.threshold,
                        invert=self.invert, flips=self.flips, tomos=perTomo)
-        if isSet:
-            self.particleIndexes = set(int(i) for i in kept)
-            # Tomograms without selected particles are still kept
-            summary.update(particles=len(particlesTable), selected=len(self.particleIndexes))
-            self.log(f"Selected particles: {Color.green(len(self.particleIndexes))} "
-                     f"/ {len(particlesTable)}")
-            if not self.particleIndexes:
-                raise Exception("No particle is selected by the masks.")
 
     def _addMaskColumn(self):
         """ The emwTomoMask column in the output tomograms.star: the masks
         of this job, replacing those of the input tomograms (logged, unless
         they are made from them: SOURCE_INPUT). """
-        tomoStar = self.join('tomograms.star')
-        table = StarFile.getTableFromFile('global', tomoStar)
-        columns = [c for c in table.getColumnNames() if c != MASK_COLUMN]
-        out = Table(columns + [MASK_COLUMN])
-        replaced, removed = [], []
-        for row in table:
-            values = row._asdict()
-            old = values.get(MASK_COLUMN) or NO_MASK
-            new = self.masks.get(row.rlnTomoName, NO_MASK)
-            if old != NO_MASK and old != new:
-                if new == NO_MASK:
-                    removed.append(row.rlnTomoName)
-                elif self.maskSource != SOURCE_INPUT:
-                    replaced.append(row.rlnTomoName)
-            values[MASK_COLUMN] = new
-            out.addRowValues(**values)
+        replaced, removed = set_mask_column(self.join('tomograms.star'), self.masks)
+        if self.maskSource == SOURCE_INPUT:
+            replaced = []
         if replaced:
             self.log(Color.warn(f"{len(replaced)} input masks ({MASK_COLUMN}) replaced "
                                 f"by the new ones: {', '.join(replaced)}"))
@@ -677,8 +677,6 @@ class ApplyMaskPipeline(SubsetTsPipeline):
                                 f"have no new mask, or it was excluded): {', '.join(removed)}"))
         self.info['summary'].update(input_masks_replaced=replaced,
                                     input_masks_removed=removed)
-        with StarFile(tomoStar, 'w') as sf:
-            sf.writeTable('global', out, computeFormat='left', timeStamp=True)
 
     def _writeSubset(self):
         SubsetTsPipeline._writeSubset(self)

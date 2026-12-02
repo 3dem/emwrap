@@ -28,6 +28,7 @@ import numpy as np
 
 from emtools.metadata import StarFile
 
+from emwrap.base.subset_particles import SubsetParticlesPipeline
 from emwrap.base.apply_mask import (ApplyMaskPipeline, MASK_COLUMN, NO_MASK,
                                     exclude_masks, index_map, match_masks,
                                     parse_names, selection)
@@ -136,7 +137,7 @@ class TestApplyMaskJob(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.cwd = os.getcwd()
         os.chdir(self.tmp.name)
-        for d in ('Input', 'Masks', 'Job', 'Job2', 'Job3'):
+        for d in ('Input', 'Masks'):
             os.makedirs(d)
         self._write('Input/tomograms.star', TOMOGRAMS_STAR)
         self._write('Input/optimisation_set.star', OPTIMISATION_SET)
@@ -159,14 +160,27 @@ class TestApplyMaskJob(unittest.TestCase):
         with open(path, 'w') as f:
             f.write(text)
 
-    def _run(self, inputSet='Input/optimisation_set.star', out='Job', **kwargs):
+    def _run(self, inputSet='Input/tomograms.star', out='Job', **kwargs):
+        """ emw-apply-mask: the masks of the tomograms. """
         args = {'input_set': inputSet, 'mask_source': '0', 'masks_folder': 'Masks'}
         args.update(kwargs)
+        os.makedirs(out, exist_ok=True)
         job = ApplyMaskPipeline(args, os.path.abspath(out))
         job.prerun()
         return job
 
-    def _particles(self, out='Job'):
+    def _select(self, masks='Job/tomograms.star', out='Sel',
+                inputSet='Input/optimisation_set.star', **kwargs):
+        """ emw-subset-particles, 'Remove by tomogram mask': the particles
+        in the masks of a tomograms set (or of the input set's tomograms). """
+        args = {'input_set': inputSet, 'mode': '2', 'masks_tomograms': masks}
+        args.update(kwargs)
+        os.makedirs(out, exist_ok=True)
+        job = SubsetParticlesPipeline(args, os.path.abspath(out))
+        job.prerun()
+        return job
+
+    def _particles(self, out='Sel'):
         t = StarFile.getTableFromFile('particles', f'{out}/particles.star')
         return [(r.rlnTomoName, r.rlnCenteredCoordinateXAngst) for r in t]
 
@@ -176,12 +190,16 @@ class TestApplyMaskJob(unittest.TestCase):
 
     def test_coordinates(self):
         job = self._run()
+        self.assertFalse(os.path.exists('Job/particles.star'))
+        sel = self._select()
         # TS_02 has no mask: not masked, kept unchanged (the default)
         self.assertEqual(self._particles(), [('TS_01', -50), ('TS_01', -20),
                                              ('TS_02', 0), ('TS_011', 50)])
         tomos = self._tomos()
         self.assertEqual(sorted(tomos), ['TS_01', 'TS_011', 'TS_02'])
         self.assertEqual(tomos['TS_02'], NO_MASK)
+        # The particles set has the masks used
+        self.assertEqual(self._tomos('Sel'), tomos)
         # The selection mask on the tomogram grid (20 x 20 x 10): the 22 px
         # mask cropped (its left 11 px are the tomogram's left 10)
         with mrcfile.open(tomos['TS_01']) as mrc:
@@ -189,38 +207,61 @@ class TestApplyMaskJob(unittest.TestCase):
             self.assertAlmostEqual(float(mrc.voxel_size.x), 10, 3)
             self.assertEqual(mrc.data[:, :, :10].min(), 1)
             self.assertEqual(mrc.data[:, :, 10:].max(), 0)
-        s = job.info['summary']
-        self.assertEqual((s['particles'], s['selected'], s['without_mask']), (5, 4, 1))
-        self.assertEqual(s['masks_ambiguous'], {'TS_01': ['rec_TS_01_membrane_mask.mrc']})
+        s = sel.info['summary']
+        self.assertEqual((s['particles'], s['kept'], s['without_mask']), (5, 4, 1))
+        self.assertEqual(job.info['summary']['masks_ambiguous'],
+                         {'TS_01': ['rec_TS_01_membrane_mask.mrc']})
         # Leave them out
         self._run(no_mask='0', out='Job2')
-        self.assertEqual(self._particles('Job2'), [('TS_01', -50), ('TS_01', -20),
-                                                   ('TS_011', 50)])
         self.assertEqual(sorted(self._tomos('Job2')), ['TS_01', 'TS_011'])
+        self._select(no_mask='0', out='Sel2')
+        self.assertEqual(self._particles('Sel2'), [('TS_01', -50), ('TS_01', -20),
+                                                   ('TS_011', 50)])
+        self.assertEqual(sorted(self._tomos('Sel2')), ['TS_01', 'TS_011'])
+        # Fail
+        with self.assertRaisesRegex(Exception, 'have no mask'):
+            self._select(no_mask='2', out='Sel3')
+
+    def test_coordinates_input(self):
+        # emw-apply-mask masks tomograms: the particles are selected by
+        # emw-subset-particles
+        with self.assertRaisesRegex(Exception, 'emw-subset-particles'):
+            self._run(inputSet='Input/optimisation_set.star')
+        # Tomograms without masks
+        with self.assertRaisesRegex(Exception, 'no masks'):
+            self._select(masks='')
+        with self.assertRaisesRegex(Exception, 'no masks'):
+            self._select(masks='Input/tomograms.star')
 
     def test_exclude_masks(self):
         # TS_011 excluded: kept unchanged, as a tomogram without a mask
         job = self._run(exclude_masks='TS_011, nothing')
-        self.assertEqual(self._particles(), [('TS_01', -50), ('TS_01', -20),
-                                             ('TS_02', 0), ('TS_011', 50)])
         tomos = self._tomos()
         self.assertEqual((tomos['TS_011'], tomos['TS_02']), (NO_MASK, NO_MASK))
         s = job.info['summary']
         self.assertEqual((s['excluded_masks'], s['excluded_unknown'], s['with_mask']),
                          (['TS_011'], ['nothing'], 1))
-        # Left out, by mask file name
-        self._run(exclude_masks='rec_TS_01_mask.mrc', no_mask='0', out='Job2')
-        self.assertEqual(self._particles('Job2'), [('TS_011', 50)])
         # 'Fail' only for the tomograms without a mask, not the excluded ones
         _mrc('Masks/rec_TS_02_mask.mrc', _left((20, 20, 10)), 10)
         self._run(no_mask='2', exclude_masks='TS_02', out='Job3')
         self.assertEqual(sorted(self._tomos('Job3')), ['TS_01', 'TS_011'])
+        # The same when selecting the particles: masks excluded by tomogram
+        # name (kept unchanged) or by mask file name (left out)
+        self._run(out='Job2', masks_pattern='rec_{tomo}_mask.mrc')
+        sel = self._select('Job2/tomograms.star', exclude_masks='TS_011, nothing')
+        # TS_02 (0 A) is outside of its mask (the left half)
+        self.assertEqual(self._particles(), [('TS_01', -50), ('TS_01', -20),
+                                             ('TS_011', 50)])
+        self.assertEqual(self._tomos('Sel')['TS_011'], NO_MASK)
+        self.assertEqual(sel.info['summary']['excluded_masks'], ['TS_011'])
+        self._select('Job2/tomograms.star', exclude_masks='TS_01.mrc, TS_02',
+                     no_mask='0', out='Sel2')
+        self.assertEqual(self._particles('Sel2'), [('TS_011', 50)])
 
     def test_processes(self):
         # The same output in 2 processes as in one
         self._run(cpus=1)
         self._run(cpus=2, out='Job2')
-        self.assertEqual(self._particles('Job2'), self._particles())
         one, two = self._tomos(), self._tomos('Job2')
         self.assertEqual(sorted(one), sorted(two))
         for t in one:
@@ -233,32 +274,35 @@ class TestApplyMaskJob(unittest.TestCase):
 
     def test_mask_column(self):
         # Masks of a folder: written even with write_masks No, so the output
-        # tomograms have their masks, for tomograms and coordinates inputs
-        for i, inputSet in enumerate(('Input/tomograms.star', 'Input/optimisation_set.star')):
-            out = f'Job{i}'
-            os.makedirs(out, exist_ok=True)
-            self._run(inputSet=inputSet, out=out, write_masks='No')
-            tomos = self._tomos(out)
-            self.assertEqual(tomos['TS_02'], NO_MASK)
-            for t in ('TS_01', 'TS_011'):
-                self.assertIn(f'{out}/masks/{t}.mrc', tomos[t])
-                self.assertTrue(os.path.exists(tomos[t]))
+        # tomograms have their masks
+        self._run(out='Job0', write_masks='No')
+        tomos = self._tomos('Job0')
+        self.assertEqual(tomos['TS_02'], NO_MASK)
+        for t in ('TS_01', 'TS_011'):
+            self.assertIn(f'Job0/masks/{t}.mrc', tomos[t])
+            self.assertTrue(os.path.exists(tomos[t]))
         # Masks of a tomograms set, not written: the column points to them
-        os.makedirs('Job2', exist_ok=True)
         self._run(out='Job2', mask_source='1', masks_tomograms='Job0/tomograms.star',
                   masks_folder='', write_masks='No')
         self.assertEqual(self._tomos('Job2'), self._tomos('Job0'))
         self.assertFalse(os.path.exists('Job2/masks'))
 
     def test_invert_keep(self):
+        # Outside of the masks: the inverted selection masks, or the
+        # particles outside of the masks
         self._run(invert='Yes')
-        self.assertEqual(self._particles(), [('TS_01', 50), ('TS_02', 0)])
         self.assertEqual(self._tomos()['TS_02'], NO_MASK)
+        self._select()
+        self.assertEqual(self._particles(), [('TS_01', 50), ('TS_02', 0)])
+        self._run(out='Job2')
+        self._select('Job2/tomograms.star', mask_keep='1', out='Sel2')
+        self.assertEqual(self._particles('Sel2'), [('TS_01', 50), ('TS_02', 0)])
         with self.assertRaises(Exception):
-            self._run(no_mask='2', out='Job2')
+            self._run(no_mask='2', out='Job3')
 
     def test_flip_pattern(self):
         self._run(flip_x='Yes', masks_pattern='rec_{tomo}_mask.mrc')
+        self._select()
         self.assertEqual(self._particles(), [('TS_01', 50), ('TS_02', 0)])
 
     def test_pixel_size(self):
@@ -267,6 +311,7 @@ class TestApplyMaskJob(unittest.TestCase):
         with self.assertRaisesRegex(Exception, 'Pixel size mismatch'):
             self._run()
         self._run(rescale='Yes')
+        self._select()
         # TS_02 and TS_011 (no mask) unchanged
         self.assertEqual(self._particles(), [('TS_01', -50), ('TS_01', -20),
                                              ('TS_02', 0), ('TS_011', 50)])
@@ -275,7 +320,8 @@ class TestApplyMaskJob(unittest.TestCase):
         with self.assertRaisesRegex(Exception, 'covers'):
             self._run(rescale='Yes', out='Job2')
         self._run(mask_angpix=10, out='Job2')
-        self.assertEqual(self._particles('Job2'), [('TS_01', -50), ('TS_01', -20),
+        self._select('Job2/tomograms.star', out='Sel2')
+        self.assertEqual(self._particles('Sel2'), [('TS_01', -50), ('TS_01', -20),
                                                    ('TS_02', 0), ('TS_011', 50)])
 
     def test_uncovered(self):
@@ -286,34 +332,26 @@ class TestApplyMaskJob(unittest.TestCase):
         self._run(check_fov='No', no_mask='0')
         # Mask voxels 0..9 are the tomogram voxels 5..14: -50 A and -20 A are
         # outside of the mask (0), 50 A (tomogram voxel 15) is not covered
-        self.assertEqual(self._particles(), [('TS_01', 50)])
         with mrcfile.open(self._tomos()['TS_01']) as mrc:
             self.assertEqual(mrc.data[5, 10, :].tolist(),
                              [1] * 5 + [0] * 10 + [1] * 5)
+        self._select(no_mask='0')
+        self.assertEqual(self._particles(), [('TS_01', 50)])
 
-    def test_tomograms_and_chain(self):
-        self._run(inputSet='Input/tomograms.star')
+    def test_chain(self):
+        self._run()
         tomos = self._tomos()
         self.assertTrue(os.path.exists(tomos['TS_011']))
-        self.assertFalse(os.path.exists('Job/particles.star'))
-        # The coordinates with the masks of the tomograms job
-        self._run(out='Job2', mask_source='1', masks_tomograms='Job/tomograms.star',
-                  masks_folder='')
-        self.assertEqual(self._particles('Job2'), [('TS_01', -50), ('TS_01', -20),
-                                                   ('TS_02', 0), ('TS_011', 50)])
         # Picks whose tomograms.star has the masks (e.g. emw-pytom on Job's
-        # tomograms): the masks of the input set, inverted
+        # tomograms): the masks of the input set, the particles outside
         self._write('Input/picked_set.star', OPTIMISATION_SET.replace(
             'Input/tomograms.star', 'Job/tomograms.star'))
-        os.makedirs('Job3', exist_ok=True)
-        self._run(inputSet='Input/picked_set.star', out='Job3', mask_source='2',
-                  masks_folder='', invert='Yes', write_masks='No')
-        self.assertEqual(self._particles('Job3'), [('TS_01', 50), ('TS_02', 0)])
-        self.assertEqual(self._tomos('Job3')['TS_01'], self._tomos()['TS_01'])
-        # Picks with masks, masked again with other masks: the input masks
-        # are replaced (TS_01), or removed when excluded (TS_011)
-        os.makedirs('Job4')
-        job = self._run(inputSet='Input/picked_set.star', out='Job4',
+        self._select(masks='', inputSet='Input/picked_set.star', mask_keep='1')
+        self.assertEqual(self._particles(), [('TS_01', 50), ('TS_02', 0)])
+        self.assertEqual(self._tomos('Sel'), tomos)
+        # Tomograms with masks, masked again with other masks: the input
+        # masks are replaced (TS_01), or removed when excluded (TS_011)
+        job = self._run(inputSet='Job/tomograms.star', out='Job4',
                         exclude_masks='TS_011')
         tomos = self._tomos('Job4')
         self.assertTrue(tomos['TS_01'].startswith(os.path.abspath('Job4')) or
@@ -322,6 +360,12 @@ class TestApplyMaskJob(unittest.TestCase):
         s = job.info['summary']
         self.assertEqual((s['input_masks_replaced'], s['input_masks_removed']),
                          (['TS_01'], ['TS_011']))
+        # Their masks, inverted (the masks of the input tomograms)
+        self._run(inputSet='Job/tomograms.star', out='Job5', mask_source='2',
+                  masks_folder='', invert='Yes')
+        with mrcfile.open(self._tomos('Job5')['TS_01']) as mrc:
+            self.assertEqual(mrc.data[:, :, :10].max(), 0)
+            self.assertEqual(mrc.data[:, :, 10:].min(), 1)
 
 
 if __name__ == '__main__':

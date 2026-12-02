@@ -406,7 +406,7 @@ class MaskSegJob(MaskSegPipeline, MaskDrawer):
     def _flag(self, confidence):
         """ Flag the masks to check, and write confidence.json and
         flagged.txt (comma separated, e.g. for 'Exclude masks' of
-        emw-apply-mask after checking them). """
+        emw-apply-mask or emw-subset-particles after checking them). """
         uLimit, dLimit = self._limits(confidence)
         flagged = []
         for c in confidence:

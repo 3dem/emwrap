@@ -55,6 +55,11 @@ class ProcessingConfig:
             "label": "EMwrap Subset TS",
             "output": "EMwrap"
         },
+        "emw-subset-particles": {
+            "launcher": "emwrap.base.subset_particles",
+            "label": "EMwrap Subset Particles",
+            "output": "EMwrap"
+        },
         "emw-tilt-analyze": {
             "launcher": "emwrap.base.tilt_analyze",
             "label": "EMwrap Tilt Analyze",
