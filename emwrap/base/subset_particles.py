@@ -246,7 +246,8 @@ class SubsetParticlesPipeline(SubsetTsPipeline):
         if not masks:
             raise Exception("No tomogram has a mask.")
         self.log(f"Threshold: {Color.bold(self.threshold)}, keeping the particles "
-                 f"{Color.bold('outside' if self.invert else 'inside')} of the masks")
+                 f"{Color.bold('outside' if self.invert else 'inside')} of the masks",
+                 flush=True)
 
         positions = tomo_positions(particlesTable, tomo_geometry(tomoStar))
         params = mask_params(self.threshold, self.invert)
@@ -272,7 +273,7 @@ class SubsetParticlesPipeline(SubsetTsPipeline):
             if 'error' in result:
                 raise Exception(result['error'])
             kept.extend(result['kept'])
-            self.log(result['text'])
+            self.log(result['text'], flush=True)
             perTomo[tomoName] = dict(result['info'], mask=masks[tomoName])
             self.masks[tomoName] = masks[tomoName]
             # Tomograms without selected particles are still kept

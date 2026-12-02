@@ -251,7 +251,28 @@ def mask_values(data, pos, angpix):
     inside = vox[:, 0] >= 0
     if inside.any():
         v = vox[inside]
-        values[inside] = np.asarray(data[v[:, 2], v[:, 1], v[:, 0]], dtype=np.float64)
+        values[inside] = _voxel_values(data, v)
+    return values
+
+
+def _voxel_values(data, vox):
+    """ The values of the voxels (N x 3: x, y, z) of a mask (z y x). A
+    memory mapped mask (read_mask) is read from its file, the Z planes of
+    the voxels one by one: page faults of a memory map can take seconds each
+    on a network file system (GPFS), minutes for the masks of a set. """
+    vox = np.asarray(vox)
+    fn = getattr(data, 'filename', None)
+    if not (isinstance(data, np.memmap) and fn and data.flags['C_CONTIGUOUS']):
+        return np.asarray(data[vox[:, 2], vox[:, 1], vox[:, 0]], dtype=np.float64)
+    nz, ny, nx = data.shape
+    plane = ny * nx
+    values = np.empty(len(vox), dtype=np.float64)
+    with open(fn, 'rb') as f:
+        for z in np.unique(vox[:, 2]):
+            f.seek(data.offset + int(z) * plane * data.dtype.itemsize)
+            p = np.fromfile(f, dtype=data.dtype, count=plane).reshape(ny, nx)
+            rows = vox[:, 2] == z
+            values[rows] = p[vox[rows, 1], vox[rows, 0]]
     return values
 
 
