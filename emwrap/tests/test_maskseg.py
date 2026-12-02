@@ -122,6 +122,15 @@ def _mrc(path, data, angpix=10.0):
 
 # 8 tomograms of 40 x 40 x 20 voxels, of two sessions; S1_Position_1 to 3
 # have an input mask
+def _run(job):
+    """ The job as ProcessingPipeline.run runs it: prerun, the pipeline of
+    the folds (its threads) and postrun. """
+    from emtools.jobs import Pipeline
+    job.prerun()
+    Pipeline.run(job)
+    job.postrun()
+
+
 MASKSEG_DIMS = [40, 40, 20]
 MASKSEG_NAMES = [f'S{1 + i // 4}_Position_{i + 1}' for i in range(8)]
 
@@ -212,7 +221,7 @@ class TestMaskSegJob(unittest.TestCase):
         import json
         N = MASKSEG_NAMES
         job, calls = self._job(mode='0', drawings=self._drawings())
-        job.prerun()
+        _run(job)
         masks = self._masks()
         # The accepted input masks as they are, the drawn ones, the one set
         # to no mask, and the others predicted: N[2] (its input mask was not
@@ -229,17 +238,54 @@ class TestMaskSegJob(unittest.TestCase):
         # Trained only on the 5 drawn / accepted ones
         with open('Job/model.json') as f:
             self.assertEqual(json.load(f)['trained_on'], [N[0], N[1], N[3], N[4], N[5]])
-        self.assertEqual(calls, ['prepare', 'plan_and_preprocess', 'train_fold0', 'evaluate',
-                                 'prepare_infer', 'predict_fold0', 'postprocess'])
+        # Before the GPUs, then each fold trained and predicted with on a GPU
+        # (evaluated in the output thread), then the masks
+        self.assertEqual(calls, ['prepare', 'plan_and_preprocess', 'prepare_infer',
+                                 'train_fold0', 'predict_fold0', 'evaluate_fold0',
+                                 'postprocess'])
         self.assertTrue(os.path.exists('Job/confidence.json'))
         nodes = open('Job/RELION_OUTPUT_NODES.star').read()
         self.assertIn('Job/model.json', nodes)
         self.assertIn('Job/tomograms.star', nodes)
 
+    def test_folds_on_gpus(self):
+        # 2 folds (by session) on 2 GPUs: each fold trained, predicted with
+        # and evaluated once, and the predictions of both folds averaged
+        import json
+        job, calls = self._job(mode='0', drawings=self._drawings(), gpus='2',
+                               **{'train.folds': '2'})
+        _run(job)
+        for step in ('train_fold', 'predict_fold', 'evaluate_fold'):
+            self.assertEqual(sorted(c for c in calls if c.startswith(step)),
+                             [f'{step}0', f'{step}1'])
+        for fold in (0, 1):  # Its prediction, after its training
+            self.assertLess(calls.index(f'train_fold{fold}'),
+                            calls.index(f'predict_fold{fold}'))
+        self.assertEqual(calls[-1], 'postprocess')
+        with open('Job/model.json') as f:
+            model = json.load(f)
+        self.assertEqual(model['folds'], [0, 1])
+        self.assertNotIn('results_abs', model)
+        with open('Job/report.json') as f:
+            self.assertEqual(json.load(f)['summary']['folds'], 2)
+        # A fold that fails makes the job fail (no outputs)
+        job, calls = self._job(out='Job2', mode='0', drawings=self._drawings(), gpus='2',
+                               **{'train.folds': '2'})
+        tool = job.runTool
+
+        def _fails(label, args, env=None):
+            if label == 'train_fold1':
+                raise Exception('nnU-Net failed')
+            return tool(label, args, env)
+        job.runTool = _fails
+        with self.assertRaisesRegex(Exception, 'nnU-Net failed'):
+            _run(job)
+        self.assertFalse(os.path.exists('Job2/model.json'))
+
     def test_train_only(self):
         N = MASKSEG_NAMES
         job, calls = self._job(mode='1', drawings=self._drawings())
-        job.prerun()
+        _run(job)
         masks = self._masks()
         # The others keep their input mask (N[2]) or have none (N[7])
         self.assertEqual(masks[N[2]], f'Input/{N[2]}_mask.mrc')
@@ -250,22 +296,22 @@ class TestMaskSegJob(unittest.TestCase):
         import json
         few = json.dumps(json.loads(self._drawings())[:3])
         with self.assertRaisesRegex(Exception, 'at least 5'):
-            self._job(out='Job2', mode='1', drawings=few)[0].prerun()
+            _run(self._job(out='Job2', mode='1', drawings=few)[0])
         with self.assertRaisesRegex(Exception, 'drawn or accepted'):
-            self._job(out='Job3', mode='1', drawings='[]')[0].prerun()
+            _run(self._job(out='Job3', mode='1', drawings='[]')[0])
 
     def test_input_masks(self):
         # 'Draw the training masks?' No: trained on the masks of the input
         # tomograms, e.g. the output of a job that drew them
         N = MASKSEG_NAMES
         with self.assertRaisesRegex(Exception, 'at least 5'):  # Only 3 input masks
-            self._job(mode='1', draw_masks='No')[0].prerun()
-        self._job(mode='1', drawings=self._drawings())[0].prerun()  # 6 masks
+            _run(self._job(mode='1', draw_masks='No')[0])
+        _run(self._job(mode='1', drawings=self._drawings())[0])  # 6 masks
         import json
         job, calls = self._job(out='Job2', mode='0', draw_masks='No',
                                input_tomograms='Job/tomograms.star',
                                drawings=self._drawings())  # Ignored
-        job.prerun()
+        _run(job)
         with open('Job2/model.json') as f:
             self.assertEqual(json.load(f)['trained_on'], N[:6])
         self.assertNotIn('drawn.json', os.listdir('Job2'))
@@ -275,8 +321,8 @@ class TestMaskSegJob(unittest.TestCase):
         for n in N[6:]:
             self.assertEqual(masks[n], f'Job2/masks/{n}.mrc')
         with self.assertRaisesRegex(Exception, 'have no masks'):
-            self._job(out='Job3', mode='1', draw_masks='No',
-                      input_tomograms=self._noMasksStar())[0].prerun()
+            _run(self._job(out='Job3', mode='1', draw_masks='No',
+                           input_tomograms=self._noMasksStar())[0])
 
     def _noMasksStar(self):
         with open('Input/tomograms.star') as f:
@@ -289,12 +335,12 @@ class TestMaskSegJob(unittest.TestCase):
 
     def test_infer_only(self):
         N = MASKSEG_NAMES
-        self._job(mode='1', drawings=self._drawings())[0].prerun()
+        _run(self._job(mode='1', drawings=self._drawings())[0])
         with self.assertRaisesRegex(Exception, 'select the model'):
             self._job(out='Job2', mode='2')
         # Only the tomograms without a mask (the default), then all
         job, calls = self._job(out='Job2', mode='2', **{'infer.model': 'Job/model.json'})
-        job.prerun()
+        _run(job)
         masks = self._masks('Job2')
         self.assertEqual(masks[N[0]], f'Input/{N[0]}_mask.mrc')
         self.assertEqual(masks[N[7]], f'Job2/masks/{N[7]}.mrc')
@@ -302,7 +348,7 @@ class TestMaskSegJob(unittest.TestCase):
         self.assertFalse(os.path.exists('Job2/model.json'))
         job, _ = self._job(out='Job3', mode='2', **{'infer.model': 'Job',
                                                      'infer.only_missing': 'No'})
-        job.prerun()
+        _run(job)
         self.assertEqual(self._masks('Job3')[N[0]], f'Job3/masks/{N[0]}.mrc')
 
     def test_run_tool(self):

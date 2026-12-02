@@ -52,6 +52,18 @@ Inference (modes Train & Infer and Infer only):
      previews/<tomoName>.png, with the confidence of each one
      (confidence.json, flagged.txt).
 
+The job runs as the other emwrap pipelines (ProcessingPipeline):
+  - prerun: the training masks and data, nnUNetv2_plan_and_preprocess and
+    the splits (training), the model and the tomograms to predict on its
+    working grid (inference), and the pipeline of the folds;
+  - one processing thread per GPU (_foldProcessor): nnUNetv2_train of a
+    fold and nnUNetv2_predict with it, the folds taken from the queue of
+    the generator as the GPUs are free;
+  - the output thread (_output): the validation of each trained fold
+    (worker.py evaluate), while the GPUs go on with the others;
+  - postrun: report.json and model.json, the masks from the predictions
+    of all the folds (worker.py postprocess) and tomograms.star.
+
 Output: tomograms.star, the input tomograms with the emwTomoMask column:
 the drawn / accepted masks of the training and the predicted ones (Train
 only: the drawn / accepted ones and the input masks of the others), for
@@ -256,9 +268,9 @@ class MaskSegJob(MaskSegPipeline, MaskDrawer):
         return os.path.join(self.nnunetDirs['nnUNet_results'], DATASET_NAME,
                             f'{self.trainer}__{plans}__{CONFIGURATION}')
 
-    def _train(self, cases):
-        """ Train the model on the cases: report.json and model.json. Return
-        the model file (project path). """
+    def _prepareTraining(self, cases):
+        """ The data of the training (worker.py prepare), nnU-Net's plan and
+        preprocessing and the splits of the folds (splits_final.json). """
         planner, plans = NETWORKS[self.network]
         sessions = sorted({c['session'] for c in cases})
         self.log(f"Training tomograms: {Color.bold(len(cases))} ({len(sessions)} sessions), "
@@ -272,32 +284,43 @@ class MaskSegJob(MaskSegPipeline, MaskDrawer):
             'nnUNetv2_plan_and_preprocess': '', '-d': DATASET_ID, '-c': CONFIGURATION,
             '-pl': planner, '-np': self.cpus, '--verify_dataset_integrity': ''}),
             env=self.nnunetEnv())
-        splits = self._splits(cases)
+        return self._splits(cases)
 
-        def _fold(fold, threadIndex):
-            gpu = self.gpuList[threadIndex] if self.gpuList else 0
-            # nnUNetv2_train DATASET CONFIGURATION FOLD (positional)
-            self.runTool(f'train_fold{fold}', Args({
-                'nnUNetv2_train': [DATASET_ID, CONFIGURATION, fold], '-tr': self.trainer,
-                '-p': plans, '--npz': ''}), env=self.nnunetEnv(gpu=gpu))
-        self.runParallel(_fold, range(len(splits)))
+    def _trainedModel(self, cases, splits):
+        """ The model of the training (model.json, without its validation
+        until the folds are evaluated), also used to infer in this job. """
+        return {'format': MODEL_FORMAT,
+                'results': self.projectPath(self._resultsDir()),
+                'results_abs': os.path.abspath(self._resultsDir()),
+                'dataset_id': DATASET_ID, 'dataset_name': DATASET_NAME,
+                'configuration': CONFIGURATION, 'trainer': self.trainer,
+                'plans': NETWORKS[self.network][1], 'folds': list(range(len(splits))),
+                'working_angpix': self.workingAngpix, 'threshold': self.threshold,
+                'trained_on': [c['tomo'] for c in cases]}
 
-        # Validation of each fold
-        byCase = {c['case']: c for c in cases}
-        tasks = []
-        for i, s in enumerate(splits):
-            predDir = os.path.join(self._resultsDir(), f'fold_{i}', 'validation')
-            tasks += [{'case': n, 'tomo': byCase[n]['tomo'], 'fold': i,
-                       'pred_dir': predDir, 'working_apix': self.workingAngpix,
-                       'label': self._datasetDir('labelsTr', f'{n}.nii.gz')}
-                      for n in s['val']]
-        evals = self.runWorker('evaluate', 'evaluate', tasks)
-        return self._writeModel(cases, splits, evals, plans)
+    def _evaluate(self, fold):
+        """ Dice and boundary distance of the validation tomograms of a
+        trained fold (worker.py evaluate). """
+        byCase = {c['case']: c for c in self.trainCases}
+        predDir = os.path.join(self._resultsDir(), f'fold_{fold}', 'validation')
+        tasks = [{'case': n, 'tomo': byCase[n]['tomo'], 'fold': fold,
+                  'pred_dir': predDir, 'working_apix': self.workingAngpix,
+                  'label': self._datasetDir('labelsTr', f'{n}.nii.gz')}
+                 for n in self.splits[fold]['val']]
+        evals = self.runWorker(f'evaluate_fold{fold}', 'evaluate', tasks)
+        dice = np.array([e['dice'] for e in evals])
+        self.log(f"Fold {fold}: validation Dice mean {Color.green(f'{dice.mean():.3f}')} "
+                 f"({len(evals)} tomograms)", flush=True)
+        return evals
 
-    def _writeModel(self, cases, splits, evals, plans):
+    def _writeModel(self):
+        """ report.json and model.json of the training, with the validation
+        of all the folds. Returns the model file (project path). """
+        evals = [e for fold in sorted(self.evals) for e in self.evals[fold]]
+        plans = self.model['plans']
         dice = np.array([e['dice'] for e in evals])
         bd = [e['boundary_A'] for e in evals if e['boundary_A'] is not None]
-        summary = {'tomograms': len(cases), 'folds': len(splits),
+        summary = {'tomograms': len(self.trainCases), 'folds': len(self.splits),
                    'validation_tomograms': len(evals),
                    'dice_mean': round(float(dice.mean()), 4),
                    'dice_median': round(float(np.median(dice)), 4),
@@ -311,16 +334,11 @@ class MaskSegJob(MaskSegPipeline, MaskDrawer):
         for e in sorted(evals, key=lambda e: e['dice'])[:5]:
             self.log(f"  lowest: {e['tomo']} Dice {e['dice']:.3f}")
         with open(self.join('report.json'), 'w') as f:
-            json.dump({'summary': summary, 'validation': evals, 'splits': splits}, f, indent=1)
+            json.dump({'summary': summary, 'validation': evals, 'splits': self.splits},
+                      f, indent=1)
 
-        model = {'format': MODEL_FORMAT,
-                 'results': self.projectPath(self._resultsDir()),
-                 'dataset_id': DATASET_ID, 'dataset_name': DATASET_NAME,
-                 'configuration': CONFIGURATION, 'trainer': self.trainer,
-                 'plans': plans, 'folds': list(range(len(splits))),
-                 'working_angpix': self.workingAngpix, 'threshold': self.threshold,
-                 'validation': summary,
-                 'trained_on': [c['tomo'] for c in cases]}
+        model = {k: v for k, v in self.model.items() if k != 'results_abs'}
+        model['validation'] = summary
         modelFile = self.join('model.json')
         with open(modelFile, 'w') as f:
             json.dump(model, f, indent=1)
@@ -341,58 +359,61 @@ class MaskSegJob(MaskSegPipeline, MaskDrawer):
                           'apix': RelionStar.getTomoPixelSize(_Row(r))})
         return cases
 
-    def _predict(self, model, cases):
-        os.makedirs(self.join('images'), exist_ok=True)
-        w = model['working_angpix']
-        tasks = [dict(c, working_apix=w, image=self.join('images', f"{c['case']}_0000.nii.gz"))
-                 for c in cases]
-        prepared = {r['case']: r for r in self.runWorker('prepare_infer', 'prepare', tasks)}
-        # The model's own results folder (nnUNet_results); the
-        # dataset-folders are not used for prediction
-        resultsRoot = os.path.dirname(os.path.dirname(model['results_abs']))
-        # One prediction per fold (their mean is the probability, and how
-        # much they disagree is a confidence of the mask), on the GPUs
-        folds = [str(f) for f in model['folds']]
-        predDirs = [self.join('predictions', f'fold_{f}') for f in folds]
-
-        def _fold(i, threadIndex):
-            gpu = self.gpuList[threadIndex] if self.gpuList else 0
-            self.runTool(f'predict_fold{folds[i]}', Args({
-                'nnUNetv2_predict': '', '-i': os.path.abspath(self.join('images')),
-                '-o': os.path.abspath(predDirs[i]),
-                '-d': model['dataset_id'], '-c': model['configuration'],
-                '-tr': model['trainer'], '-p': model['plans'], '-f': folds[i],
-                '--save_probabilities': ''}),
-                env=self.nnunetEnv(gpu=gpu, nnUNet_results=resultsRoot))
-        self.runParallel(_fold, range(len(folds)))
-        return prepared, [os.path.abspath(d) for d in predDirs]
-
-    def _infer(self, modelPath, rows, names):
-        """ Predict the masks of the tomograms (names): {tomoName: mask} and
-        their confidence. """
-        model = load_model(modelPath, self.project)
-        self.log(f"Model: {Color.bold(modelPath)} ({model['plans']}, folds "
-                 f"{model['folds']}, {model['working_angpix']:g} A/px, validation Dice "
-                 f"{model.get('validation', {}).get('dice_mean')})")
+    def _prepareInference(self, rows, names):
+        """ The tomograms to predict (names) on the working grid of the model
+        (worker.py prepare), the input of nnUNetv2_predict of each fold:
+        their cases. """
         cases = self._inferCases(rows, names)
         if not cases:
-            return {}, []
+            return []
         with open(self.join('infer_cases.json'), 'w') as f:
             json.dump(cases, f, indent=1)
-        prepared, predDirs = self._predict(model, cases)
+        os.makedirs(self.join('images'), exist_ok=True)
+        tasks = [dict(c, working_apix=self.model['working_angpix'],
+                      image=self.join('images', f"{c['case']}_0000.nii.gz"))
+                 for c in cases]
+        self.prepared = {r['case']: r
+                         for r in self.runWorker('prepare_infer', 'prepare', tasks)}
+        return cases
+
+    def _predDir(self, fold):
+        return os.path.abspath(self.join('predictions', f'fold_{fold}'))
+
+    def _predict(self, fold, gpu):
+        """ nnUNetv2_predict of the tomograms with a fold of the model (with
+        probabilities: their mean over the folds is the probability, and
+        how much they disagree is a confidence of the mask). """
+        m = self.model
+        # The model's own results folder (nnUNet_results); the
+        # dataset-folders are not used for prediction
+        resultsRoot = os.path.dirname(os.path.dirname(m['results_abs']))
+        self.runTool(f'predict_fold{fold}', Args({
+            'nnUNetv2_predict': '', '-i': os.path.abspath(self.join('images')),
+            '-o': self._predDir(fold),
+            '-d': m['dataset_id'], '-c': m['configuration'],
+            '-tr': m['trainer'], '-p': m['plans'], '-f': str(fold),
+            '--save_probabilities': ''}),
+            env=self.nnunetEnv(gpu=gpu, nnUNet_results=resultsRoot))
+
+    def _postprocess(self):
+        """ The masks of the predicted tomograms from the predictions of all
+        the folds (worker.py postprocess): {tomoName: mask} and their
+        confidence. """
+        m = self.model
         for d in ('masks', 'probabilities', 'previews'):
             os.makedirs(self.join(d), exist_ok=True)
-        tasks = [dict(c, working_apix=model['working_angpix'], threshold=self.inferThreshold,
-                      tomo_dims_zyx=prepared[c['case']]['tomo_dims_zyx'],
+        predDirs = [self._predDir(fold) for fold in m['folds']]
+        tasks = [dict(c, working_apix=m['working_angpix'], threshold=self.inferThreshold,
+                      tomo_dims_zyx=self.prepared[c['case']]['tomo_dims_zyx'],
                       pred_dirs=predDirs, cleanup=self.cleanup,
                       image=self.join('images', f"{c['case']}_0000.nii.gz"),
                       mask=self.join('masks', f"{c['tomo']}.mrc"),
                       probability=self.join('probabilities', f"{c['tomo']}.mrc"),
                       preview=self.join('previews', f"{c['tomo']}.png"))
-                 for c in cases]
+                 for c in self.inferCases]
         confidence = self.runWorker('postprocess', 'postprocess', tasks)
         masks = {c['tomo']: self.fixOutputPath(os.path.join('masks', f"{c['tomo']}.mrc"))
-                 for c in cases}
+                 for c in self.inferCases}
         return masks, self._flag(confidence)
 
     def _limits(self, confidence):
@@ -437,42 +458,104 @@ class MaskSegJob(MaskSegPipeline, MaskDrawer):
 
     # ---------------------- The job -----------------------------------
     def prerun(self):
-        rows, inputMasks = tomogram_rows(self.inTomoStar)
-        names = [r['rlnTomoName'] for r in rows]
-        self.log(f"Mode: {Color.bold(MODES[self.mode])}; tomograms: {len(rows)}, with an "
-                 f"input mask: {len(inputMasks)}")
-        self.info['summary'] = {'mode': MODES[self.mode], 'tomograms': len(rows)}
-        outputs = []
-        modelPath = self.modelPath
+        """ Everything before the GPUs (the training masks and data, the
+        plan of nnU-Net, the tomograms to predict) and the pipeline of the
+        folds: one processing thread per GPU (_foldProcessor) and the
+        output thread (_output). """
+        self.rows, self.inputMasks = tomogram_rows(self.inTomoStar)
+        names = [r['rlnTomoName'] for r in self.rows]
+        self.log(f"Mode: {Color.bold(MODES[self.mode])}; tomograms: {len(self.rows)}, with "
+                 f"an input mask: {len(self.inputMasks)}")
+        self.info['summary'] = {'mode': MODES[self.mode], 'tomograms': len(self.rows)}
+        self.evals = {}  # {fold: validation of its tomograms}, by _output
+        self.inferCases = []
         if self.doTrain:
-            training, noMask = self._trainingMasks(rows, inputMasks)
-            modelPath = self._train(self._trainingCases(rows, training))
-            outputs.append([modelPath, MODEL_NODE_TYPE])
+            training, noMask = self._trainingMasks(self.rows, self.inputMasks)
+            self.trainCases = self._trainingCases(self.rows, training)
+            self.splits = self._prepareTraining(self.trainCases)
+            self.model = self._trainedModel(self.trainCases, self.splits)
             # Train only: the others keep their input masks
-            masks = dict(inputMasks)
+            self.masks = dict(self.inputMasks)
             for n in noMask:
-                masks.pop(n, None)
-            masks.update(training)
+                self.masks.pop(n, None)
+            self.masks.update(training)
             toPredict = [n for n in names if n not in training and n not in noMask]
         else:
-            masks = dict(inputMasks) if self.onlyMissing else {}
-            toPredict = [n for n in names if not (self.onlyMissing and n in inputMasks)]
+            self.model = load_model(self.modelPath, self.project)
+            self.log(f"Model: {Color.bold(self.modelPath)} ({self.model['plans']}, folds "
+                     f"{self.model['folds']}, {self.model['working_angpix']:g} A/px, "
+                     f"validation Dice {self.model.get('validation', {}).get('dice_mean')})")
+            self.masks = dict(self.inputMasks) if self.onlyMissing else {}
+            toPredict = [n for n in names
+                         if not (self.onlyMissing and n in self.inputMasks)]
 
-        confidence = []
         if self.doInfer:
             self.log(f"Tomograms to predict: {Color.green(len(toPredict))}"
                      + (" (those that are not in the training)" if self.doTrain
                         else " (only those without a mask)" if self.onlyMissing else ""))
-            predicted, confidence = self._infer(modelPath, rows, set(toPredict))
-            replaced = [n for n in predicted if n in inputMasks]
+            self.inferCases = self._prepareInference(self.rows, set(toPredict))
+
+        # The folds to train and / or to predict with
+        folds = (list(range(len(self.splits))) if self.doTrain
+                 else list(self.model['folds']) if self.inferCases else [])
+        g = self.addGenerator(lambda: iter(folds))
+        gpus = self.gpuList or [0]
+        self.log(f"Creating {len(gpus)} processing threads for {len(folds)} fold(s).",
+                 flush=True)
+        outputQueue = None
+        for gpu in gpus:
+            p = self.addProcessor(g.outputQueue, self._foldProcessor(gpu),
+                                  outputQueue=outputQueue)
+            outputQueue = p.outputQueue
+        self.addProcessor(outputQueue, self._output)
+
+    def _foldProcessor(self, gpu):
+        """ The processing of the folds on a GPU: nnUNetv2_train of the fold
+        (training) and nnUNetv2_predict of the tomograms with it
+        (inference). """
+        plans = NETWORKS[self.network][1]
+
+        def _process(fold):
+            if self.doTrain:
+                # nnUNetv2_train DATASET CONFIGURATION FOLD (positional)
+                self.runTool(f'train_fold{fold}', Args({
+                    'nnUNetv2_train': [DATASET_ID, CONFIGURATION, fold], '-tr': self.trainer,
+                    '-p': plans, '--npz': ''}), env=self.nnunetEnv(gpu=gpu))
+            if self.inferCases:
+                self._predict(fold, gpu)
+            return fold
+
+        return _process
+
+    def _output(self, fold):
+        """ A fold done (in the output thread, one at a time): the validation
+        of a trained fold, while the GPUs go on with the others. """
+        if self.doTrain:
+            self.evals[fold] = self._evaluate(fold)
+        return fold
+
+    def postrun(self):
+        """ After all the folds: model.json, the masks of the predicted
+        tomograms and tomograms.star. """
+        outputs = []
+        modelPath = self.modelPath
+        if self.doTrain:
+            modelPath = self._writeModel()
+            outputs.append([modelPath, MODEL_NODE_TYPE])
+        confidence = []
+        if self.inferCases:
+            predicted, confidence = self._postprocess()
+            replaced = [n for n in predicted if n in self.inputMasks]
             if replaced:
                 self.log(Color.warn(f"{len(replaced)} input masks ({MASK_COLUMN}) replaced "
                                     f"by the predictions: {', '.join(replaced)}"))
-            masks.update(predicted)
-        outputs.append([self._writeTomograms(rows, masks), OUTPUT_NODE_LABELS['Tomograms']])
+            self.masks.update(predicted)
+        names = [r['rlnTomoName'] for r in self.rows]
+        outputs.append([self._writeTomograms(self.rows, self.masks),
+                        OUTPUT_NODE_LABELS['Tomograms']])
         self.info['summary'].update(
             predicted=len(confidence),
-            with_mask=sum(1 for n in names if masks.get(n, NO_MASK) != NO_MASK),
+            with_mask=sum(1 for n in names if self.masks.get(n, NO_MASK) != NO_MASK),
             flagged=[c['tomo'] for c in confidence if c['flag']], model=modelPath)
         self.writeRelionOutputNodes(outputs)
         self.writeInfo()

@@ -31,7 +31,6 @@ working pixel size of its tomograms.
 import os
 import re
 import json
-import threading
 
 from emtools.jobs import Args, Batch
 
@@ -126,7 +125,6 @@ class MaskSegPipeline(ProcessingPipeline):
         self.gpuList = self.get_gpu_list(self._args.get('gpus', '') or '1')
         self.nnunetDirs = {k: self.join(k) for k in
                            ('nnUNet_raw', 'nnUNet_preprocessed', 'nnUNet_results')}
-        self._infoLock = threading.Lock()
 
     def _get_launcher(self):
         """ The launcher of the environment with nnU-Net v2 and PyTorch: the
@@ -160,7 +158,7 @@ class MaskSegPipeline(ProcessingPipeline):
         cmd.update(args)
         batch = Batch(id=label, path=self.path)
         self.batch_execute(label, batch, cmd, logfile=logFile, work_dir='.')
-        with self._infoLock:  # The folds run in threads
+        with self.outputLock:  # The folds run in threads
             self.updateBatchInfo(batch)
         return logFile
 
@@ -175,31 +173,3 @@ class MaskSegPipeline(ProcessingPipeline):
                                   '-o': outFile, '-j': self.cpus}))
         with open(outFile) as f:
             return json.load(f)
-
-    def runParallel(self, func, items):
-        """ func(item, gpuIndex) for the items, one thread per GPU (e.g. the
-        folds of a training, each one a command of minutes or hours). """
-        errors = []
-        queue = list(items)
-        lock = threading.Lock()
-
-        def _work(gpu):
-            while True:
-                with lock:
-                    if not queue or errors:
-                        return
-                    item = queue.pop(0)
-                try:
-                    func(item, gpu)
-                except Exception as e:
-                    with lock:
-                        errors.append(e)
-
-        threads = [threading.Thread(target=_work, args=(i,))
-                   for i in range(max(1, len(self.gpuList)))]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-        if errors:
-            raise errors[0]
