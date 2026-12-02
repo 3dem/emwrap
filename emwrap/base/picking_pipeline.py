@@ -502,21 +502,9 @@ class PickingPipeline(ProcessingPipeline):
     @staticmethod
     def _parseApplyMask(args):
         """ 'Apply mask?' (apply_mask): search only inside the masks of the
-        input tomograms. Older forms: tomogram_masks 1 (the input masks) or
-        use_tomogram_masks; their other sources (a tomograms set, a folder)
-        are made with emw-apply-mask now. """
+        input tomograms. """
         from emwrap.base.wizards import to_bool
-        if 'apply_mask' in args:
-            return to_bool(args.get('apply_mask'))
-        legacy = str(args.get('tomogram_masks', '') or '').strip()
-        if legacy in ('2', '3'):
-            raise Exception("Tomogram masks of another set or of a folder are no longer "
-                            "used by the pickers: run emw-apply-mask on the input "
-                            "tomograms with them, and pick on its output with "
-                            "'Apply mask?' Yes.")
-        if legacy:
-            return legacy == '1'
-        return to_bool(args.get('use_tomogram_masks', False))
+        return to_bool(args.get('apply_mask', False))
 
     def _logMasks(self):
         """ How many input tomograms have a mask (Apply mask). """

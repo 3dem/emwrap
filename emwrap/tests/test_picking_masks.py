@@ -75,13 +75,6 @@ class TestPickingMasks(unittest.TestCase):
         self.assertFalse(parse({}))
         self.assertTrue(parse({'apply_mask': 'Yes'}))
         self.assertFalse(parse({'apply_mask': 'No'}))
-        # Older forms: the input masks, or the other sources (an error)
-        self.assertTrue(parse({'tomogram_masks': '1'}))
-        self.assertFalse(parse({'tomogram_masks': '0'}))
-        self.assertTrue(parse({'use_tomogram_masks': 'Yes'}))
-        for v in ('2', '3'):
-            with self.assertRaisesRegex(Exception, 'emw-apply-mask'):
-                parse({'tomogram_masks': v})
 
     def test_mask(self):
         p = self._pipeline(apply_mask='Yes')
