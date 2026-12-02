@@ -78,6 +78,10 @@ class PickingPipeline(ProcessingPipeline):
                          or ProcessingPipeline.get_launcher(self.PROGRAM))
 
         self.inTomoStar = self._args['input_tomograms']
+        # Restrict the search (and the extracted peaks) to the masks of the
+        # input tomograms (emwTomoMask, made by emw-apply-mask), see
+        # _tomogramMask
+        self.applyMask = self._parseApplyMask(args)
         self.acq = self.loadAcquisition(self.inTomoStar)
         self.outTomoStar = self.join('tomograms.star')
         self.outParticlesStar = self.join('particles.star')
@@ -488,10 +492,55 @@ class PickingPipeline(ProcessingPipeline):
                     dose_accumulation=[float(r.rlnMicrographPreExposure) for r in t])
                 if hasattr(row, 'rlnDefocus'):
                     batch['defocus'] = float(row.rlnDefocus)
+                if self.applyMask:
+                    batch['tomogram_mask'] = self._tomogramMask(row, batch['tomogram'])
             except Exception as e:
                 batch.error = f"Invalid input: {e}\n{traceback.format_exc()}"
 
             yield batch
+
+    @staticmethod
+    def _parseApplyMask(args):
+        """ 'Apply mask?' (apply_mask): search only inside the masks of the
+        input tomograms. """
+        from emwrap.base.wizards import to_bool
+        return to_bool(args.get('apply_mask', False))
+
+    def _logMasks(self):
+        """ How many input tomograms have a mask (Apply mask). """
+        from emwrap.base.apply_mask import MASK_COLUMN, NO_MASK
+        rows = list(StarFile.getTableFromFile('global', self.inTomoStar, guessType=False))
+        without = [r.rlnTomoName for r in rows
+                   if getattr(r, MASK_COLUMN, NO_MASK) in (NO_MASK, '', None)]
+        self.log(f"Apply mask: the masks of the input tomograms ({MASK_COLUMN}), "
+                 f"{Color.green(len(rows) - len(without))} of {len(rows)} tomograms")
+        if without:
+            self.log(Color.warn(f"{len(without)} tomograms without a mask are searched whole: "
+                                f"{', '.join(without)}"))
+
+    def _tomogramMask(self, row, tomogram):
+        """ The mask of a tomogram on its grid (emwTomoMask of the input),
+        None if it has none: the whole tomogram is searched (logged, and no
+        mask in its command). Masks of another size are an error: pyTME would
+        silently ignore them. """
+        from emwrap.base.apply_mask import MASK_COLUMN, NO_MASK
+        tomoName = row.rlnTomoName
+        mask = getattr(row, MASK_COLUMN, None)
+        if mask in (NO_MASK, '', None):
+            self.log(Color.warn(f"Tomogram {tomoName} has no mask ({MASK_COLUMN}), "
+                                "searching the whole tomogram (no mask in its command)."))
+            return None
+        if not os.path.exists(mask):
+            raise Exception(f"The mask of tomogram {tomoName} was not found: {mask}")
+        maskDims = tuple(Image.get_dimensions(mask))
+        tomoDims = tuple(Image.get_dimensions(tomogram))
+        if maskDims != tomoDims:
+            raise Exception(f"The mask of tomogram {tomoName} ({mask}, "
+                            f"{' x '.join(map(str, maskDims))}) is not on the tomogram "
+                            f"grid ({' x '.join(map(str, tomoDims))}): make the masks "
+                            "with emw-apply-mask (it rescales and crops them) and use "
+                            "its tomograms.")
+        return mask
 
     def _updateInput(self):
         inputTomoTable = StarFile.getTableFromFile('global', self.inTomoStar)
@@ -510,6 +559,8 @@ class PickingPipeline(ProcessingPipeline):
 
         self._dims = None
         self._updateInput()
+        if self.applyMask:
+            self._logMasks()
         self.writeInfo()
 
         g = self.addGenerator(self._getInputTomograms)

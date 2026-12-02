@@ -55,6 +55,11 @@ class ProcessingConfig:
             "label": "EMwrap Subset TS",
             "output": "EMwrap"
         },
+        "emw-subset-particles": {
+            "launcher": "emwrap.base.subset_particles",
+            "label": "EMwrap Subset Particles",
+            "output": "EMwrap"
+        },
         "emw-tilt-analyze": {
             "launcher": "emwrap.base.tilt_analyze",
             "label": "EMwrap Tilt Analyze",
@@ -78,6 +83,21 @@ class ProcessingConfig:
         "emw-coordinates-compare": {
             "launcher": "emwrap.base.coordinates_compare",
             "label": "EMwrap Coordinates Compare",
+            "output": "EMwrap"
+        },
+        "emw-apply-mask": {
+            "launcher": "emwrap.base.apply_mask",
+            "label": "EMwrap Apply Mask",
+            "output": "EMwrap"
+        },
+        "emw-maskseg": {
+            "launcher": "emwrap.maskseg.maskseg",
+            "label": "EMwrap Mask Segmentation",
+            "output": "EMwrap"
+        },
+        "emw-mask-draw": {
+            "launcher": "emwrap.base.mask_draw",
+            "label": "EMwrap Mask Draw",
             "output": "EMwrap"
         },
         "emw-geometry-mask": {

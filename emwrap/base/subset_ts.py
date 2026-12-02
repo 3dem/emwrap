@@ -40,17 +40,17 @@ OUTPUT_NODE_LABELS = {
 MODE_EXPLICIT_NAMES = 0  # 'subset_tomo_names': space-separated rlnTomoName list.
 MODE_MATCH_SET = 1       # 'subset_match_set': keep names also found in a 2nd set.
 MODE_RANDOM = 2          # 'subset_random_count' (+ optional 'subset_random_seed').
-MODE_RANDOM_PARTICLES = 3  # 'subset_random_particles' (+ optional 'subset_random_seed'),
-                           # only for TomoCoordinates / TomoParticles inputs.
 MODE_EXCLUDE_SET = 4     # 'subset_exclude_set': keep names not found in a 2nd set.
-MODE_REMOVE_DUPLICATES = 5  # 'subset_duplicates_distance' / 'subset_edge_distance':
-                            # remove the duplicate particles and those near the
-                            # tomogram edges (TomoCoordinates / TomoParticles).
+# Modes 3 (random selection of M particles) and 5 (remove duplicate /
+# near-edge particles) selected particles, not tomograms: they are now modes
+# of emw-subset-particles (subset_particles.py), and the numbers are not used
+# again so that the old jobs are not taken for another mode.
+MOVED_MODES = {3: 'Random selection of M particles',
+               5: 'Remove duplicate / near-edge particles'}
 
 MODE_LABELS = ("0 (explicit names list), 1 (match a second set), "
-               "2 (random selection of N tomograms), 3 (random selection "
-               "of M particles), 4 (exclude names from a second set) or "
-               "5 (remove duplicate / near-edge particles)")
+               "2 (random selection of N tomograms) or 4 (exclude names "
+               "from a second set)")
 
 
 class SubsetTsPipeline(ProcessingPipeline):
@@ -67,14 +67,10 @@ class SubsetTsPipeline(ProcessingPipeline):
         self.randomSeed = None
         self.matchSet = ''
         self.excludeSet = ''
-        # Mode 3: number of particles to pick and, once picked, the indexes
-        # (rows of the input particles table) of the selected ones.
-        self.randomParticles = None
+        # Only these particles (rows of the input particles table) of the
+        # subset tomograms are written, None: all of them. Set by the jobs
+        # that select particles (emw-subset-particles).
         self.particleIndexes = None
-        # Mode 5: particles closer than this distance (A) are duplicates, and
-        # those closer than edgeDistance (A) to the tomogram edges are removed
-        self.duplicatesDistance = None
-        self.edgeDistance = None
 
         if self.mode == MODE_EXPLICIT_NAMES:
             names = (args.get('subset_tomo_names') or '').replace(',', ' ')
@@ -83,34 +79,19 @@ class SubsetTsPipeline(ProcessingPipeline):
             self.matchSet = (args.get('subset_match_set') or '').strip()
         elif self.mode == MODE_EXCLUDE_SET:
             self.excludeSet = (args.get('subset_exclude_set') or '').strip()
-        elif self.mode == MODE_RANDOM:
+        else:  # MODE_RANDOM
             self.randomCount = self._parseRandomCount(
                 args.get('subset_random_count'), 'subset_random_count',
-                'tomograms', 2)
-            self.randomSeed = self._parseRandomSeed(args.get('subset_random_seed'))
-        elif self.mode == MODE_REMOVE_DUPLICATES:
-            self.duplicatesDistance = self._parseDistance(
-                args.get('subset_duplicates_distance'), 'subset_duplicates_distance')
-            self.edgeDistance = self._parseDistance(
-                args.get('subset_edge_distance'), 'subset_edge_distance')
-            if not self.duplicatesDistance and not self.edgeDistance:
-                raise Exception("Mode 5 needs a 'subset_duplicates_distance' "
-                                "and/or a 'subset_edge_distance' (Angstrom).")
-        else:  # MODE_RANDOM_PARTICLES
-            self.randomParticles = self._parseRandomCount(
-                args.get('subset_random_particles'), 'subset_random_particles',
-                'particles', 3)
+                'tomograms')
             self.randomSeed = self._parseRandomSeed(args.get('subset_random_seed'))
 
         # 'exclude_tilts' only makes sense when the resulting tomogram names
         # are known ahead of the run: Mode 0 (explicit list), Mode 1 (matched
-        # against a second set), and Mode 4 (excluding a second set). In Modes
-        # 2 and 3 (random selection) the names are not known until the job
-        # actually runs, so it's ignored even if a stale value is present
-        # (and in Mode 5, a selection of particles).
+        # against a second set), and Mode 4 (excluding a second set). In Mode
+        # 2 (random selection) the names are not known until the job
+        # actually runs, so it's ignored even if a stale value is present.
         self.excludedTiltsMap = (
-            {} if self.mode in (MODE_RANDOM, MODE_RANDOM_PARTICLES,
-                                MODE_REMOVE_DUPLICATES)
+            {} if self.mode == MODE_RANDOM
             else self._parseExcludeTiltsParam(args))
 
     @staticmethod
@@ -123,21 +104,39 @@ class SubsetTsPipeline(ProcessingPipeline):
         except (TypeError, ValueError):
             raise Exception(
                 f"Invalid 'mode' value: {value!r}. Expected {MODE_LABELS}.")
+        if mode in MOVED_MODES:
+            raise Exception(
+                f"The mode '{MOVED_MODES[mode]}' ({mode}) selects particles: "
+                "it is now a mode of the emw-subset-particles job.")
         if mode not in (MODE_EXPLICIT_NAMES, MODE_MATCH_SET, MODE_RANDOM,
-                        MODE_RANDOM_PARTICLES, MODE_EXCLUDE_SET,
-                        MODE_REMOVE_DUPLICATES):
+                        MODE_EXCLUDE_SET):
             raise Exception(
                 f"Invalid 'mode' value: {mode}. Expected {MODE_LABELS}.")
         return mode
 
     @staticmethod
-    def _parseRandomCount(value, paramName, itemsLabel, mode):
-        """ Parse 'paramName' ('subset_random_count' in Mode 2 or
-        'subset_random_particles' in Mode 3) into a positive int. """
+    def _parseEnum(value, name, choices):
+        """ Parse an EnumParam value into one of the choices (ints; the
+        first one if empty). """
+        if value is None or str(value).strip() == '':
+            return choices[0]
+        try:
+            v = int(value)
+        except (TypeError, ValueError):
+            v = None
+        if v not in choices:
+            raise Exception(f"Invalid '{name}' value: {value!r}, expected one "
+                            f"of {', '.join(map(str, choices))}.")
+        return v
+
+    @staticmethod
+    def _parseRandomCount(value, paramName, itemsLabel):
+        """ Parse 'paramName' (the number of tomograms, or of particles in
+        emw-subset-particles, of a random selection) into a positive int. """
         if value is None or str(value).strip() == '':
             raise Exception(
                 f"Missing or empty parameter '{paramName}'. Provide "
-                f"the number of {itemsLabel} to randomly select (Mode {mode})."
+                f"the number of {itemsLabel} to randomly select."
             )
         try:
             count = int(value)
@@ -152,7 +151,7 @@ class SubsetTsPipeline(ProcessingPipeline):
 
     @staticmethod
     def _parseDistance(value, paramName):
-        """ Parse a distance of Mode 5 into a float > 0, None if empty. """
+        """ Parse a distance (Angstrom) into a float > 0, None if empty. """
         if value is None or str(value).strip() == '':
             return None
         try:
@@ -161,12 +160,12 @@ class SubsetTsPipeline(ProcessingPipeline):
             distance = -1
         if distance < 0:
             raise Exception(f"'{paramName}' must be a distance >= 0 "
-                            f"(Angstrom), got: {value!r} (Mode 5).")
+                            f"(Angstrom), got: {value!r}.")
         return distance or None
 
     @staticmethod
     def _parseRandomSeed(value):
-        """ Parse the optional 'subset_random_seed' (Modes 2 and 3) into an int,
+        """ Parse the optional seed of a random selection into an int,
         or None when left empty (non-reproducible random selection). """
         if value is None or str(value).strip() == '':
             return None
@@ -396,8 +395,8 @@ class SubsetTsPipeline(ProcessingPipeline):
 
     def _writeFilteredParticlesTable(self, inputStar, outputStar, subsetNames):
         """ Copy all tables of 'inputStar' (general, optics...), keeping only
-        the particles of the subset tomograms (and, in Mode 3, only the
-        randomly selected ones, self.particleIndexes). """
+        the particles of the subset tomograms (and, of them, only
+        self.particleIndexes if set: emw-subset-particles). """
         if not RelionStar.isTomoParticles(inputStar):
             raise Exception(
                 f"{inputStar} is not a compliant tomography particles STAR file.")
@@ -501,8 +500,7 @@ class SubsetTsPipeline(ProcessingPipeline):
     def _resolveSubsetNames(self, inputStar):
         """ Compute self.subsetNames according to the selected 'mode':
         Mode 0 (explicit list), Mode 1 (match names present in a second
-        set), Mode 2 (random selection of N tomograms), Mode 3 (random
-        selection of M particles and their tomograms), or Mode 4 (exclude
+        set), Mode 2 (random selection of N tomograms) or Mode 4 (exclude
         names present in a second set). """
         if self.mode == MODE_EXPLICIT_NAMES:
             if not self.subsetNames and not self.excludedTiltsMap:
@@ -577,7 +575,7 @@ class SubsetTsPipeline(ProcessingPipeline):
                      f"which has {Color.bold(len(excludeNames))} "
                      "rlnTomoName value(s)).")
 
-        elif self.mode == MODE_RANDOM:
+        else:  # MODE_RANDOM
             allNames = self._resolveAllTomoNames(inputStar)
             if self.randomCount > len(allNames):
                 raise Exception(
@@ -591,94 +589,6 @@ class SubsetTsPipeline(ProcessingPipeline):
             self.log(f"Randomly selected {Color.green(len(self.subsetNames))} / "
                      f"{Color.bold(len(allNames))} tomogram(s){seedMsg}.")
 
-        elif self.mode == MODE_REMOVE_DUPLICATES:
-            self._resolveDuplicates(inputStar)
-
-        else:  # MODE_RANDOM_PARTICLES
-            self._resolveRandomParticles(inputStar)
-
-    def _resolveRandomParticles(self, inputStar):
-        """ Mode 3: randomly pick self.randomParticles particles of a
-        TomoCoordinates / TomoParticles input (self.particleIndexes) and set
-        self.subsetNames to the tomograms they belong to. """
-        if not RelionStar.isTomoOptimisationSet(inputStar):
-            msg = ("'Random selection of M particles' mode is only valid for "
-                   "TomoCoordinates or TomoParticles inputs (optimisation_set "
-                   f"STAR file), got: {inputStar}")
-            self.log(Color.red(f"ERROR: {msg}"))
-            raise Exception(msg)
-
-        ptsStar = self._getParticlesStar(inputStar)
-        if not RelionStar.isTomoParticles(ptsStar):
-            raise Exception(
-                f"{ptsStar} is not a compliant tomography particles STAR file.")
-        particlesTable = StarFile.getTableFromFile(
-            RelionStar.TOMO_PARTICLES_TABLE, ptsStar)
-        allTomoNames = self._resolveAllTomoNames(inputStar)
-        # Only the particles of tomograms present in the set can be written.
-        candidates = [i for i, row in enumerate(particlesTable)
-                      if row.rlnTomoName in allTomoNames]
-
-        if self.randomParticles > len(candidates):
-            raise Exception(
-                f"'subset_random_particles' ({self.randomParticles}) is greater "
-                "than the number of particles available in the input "
-                f"set ({len(candidates)})."
-            )
-        rng = random.Random(self.randomSeed)
-        self.particleIndexes = set(rng.sample(candidates, self.randomParticles))
-        self.subsetNames = {particlesTable[i].rlnTomoName
-                            for i in self.particleIndexes}
-        seedMsg = f", seed={self.randomSeed}" if self.randomSeed is not None else ""
-        self.log(f"Randomly selected {Color.green(self.randomParticles)} / "
-                 f"{Color.bold(len(candidates))} particle(s){seedMsg}, from "
-                 f"{Color.green(len(self.subsetNames))} / "
-                 f"{Color.bold(len(allTomoNames))} tomogram(s).")
-
-    def _resolveDuplicates(self, inputStar):
-        """ Mode 5: keep the particles of a TomoCoordinates / TomoParticles
-        input (self.particleIndexes) not closer than self.edgeDistance to
-        the tomogram box edges and, of the others, not duplicates, computing
-        the distances between the particles of each tomogram: of those
-        within self.duplicatesDistance of each other, the one with the
-        highest score is kept, or without a score, the last one (as Relion's
-        'remove duplicates'), see coordinates_compare.remove_duplicates.
-        Every tomogram is kept (self.subsetNames). """
-        from emwrap.base.coordinates_compare import remove_duplicates, tomo_geometry
-
-        if not RelionStar.isTomoOptimisationSet(inputStar):
-            msg = ("'Remove duplicate / near-edge particles' mode is only valid "
-                   "for TomoCoordinates or TomoParticles inputs (optimisation_set "
-                   f"STAR file), got: {inputStar}")
-            self.log(Color.red(f"ERROR: {msg}"))
-            raise Exception(msg)
-
-        ptsStar = self._getParticlesStar(inputStar)
-        if not RelionStar.isTomoParticles(ptsStar):
-            raise Exception(
-                f"{ptsStar} is not a compliant tomography particles STAR file.")
-        particlesTable = StarFile.getTableFromFile(
-            RelionStar.TOMO_PARTICLES_TABLE, ptsStar)
-        # For pixel coordinates and the edges
-        tomograms = tomo_geometry(self.projectFile(self._getTomogramsStar(inputStar)))
-        kept, scoreColumn, nEdge, nDup = remove_duplicates(
-            particlesTable, self.duplicatesDistance, tomograms, self.edgeDistance)
-        self.particleIndexes = set(kept)
-        self.subsetNames = self._resolveAllTomoNames(inputStar)
-        total = len(particlesTable)
-        if self.edgeDistance:
-            self.log(f"Edge distance: {Color.green(self.edgeDistance)} A, removing "
-                     f"{Color.warn(nEdge)} of {total} particles near the edges")
-        if self.duplicatesDistance:
-            self.log(f"Duplicates distance: {Color.green(self.duplicatesDistance)} A, "
-                     f"removing {Color.warn(nDup)} duplicates (kept the "
-                     + (f"highest {scoreColumn})" if scoreColumn
-                        else "last one, no score)"))
-        self.info['summary'] = {
-            'distance': self.duplicatesDistance, 'edge_distance': self.edgeDistance,
-            'particles': total, 'near_edge': nEdge, 'duplicates': nDup,
-            'kept': len(kept), 'score_column': scoreColumn}
-
     # ------------------------------------------------------------------
     # The deselection: what each subset job decides its own way.
     # ------------------------------------------------------------------
@@ -686,9 +596,16 @@ class SubsetTsPipeline(ProcessingPipeline):
         """ Set self.subsetNames (the tomograms to keep) and
         self.excludedTiltsMap ({tomoName: {movie indices}}, the tilts to
         leave out of them). Here from the form: the names by 'mode' and
-        the 'exclude_tilts' table. Subclasses (TiltCurationPipeline)
-        decide them their own way; the output is written the same way
+        the 'exclude_tilts' table. Subclasses (TiltCurationPipeline,
+        SubsetParticlesPipeline, ApplyMaskPipeline) decide them their own
+        way (and, for particles, self.particleIndexes); the output is
+        written the same way
         (_writeSubset). """
+        if RelionStar.isTomoOptimisationSet(self.inputSet):
+            raise Exception(
+                "emw-subset-ts takes tilt series or tomograms. For a subset of "
+                "coordinates or particles (also by the names of their "
+                "tomograms) use emw-subset-particles.")
         self._resolveSubsetNames(self.inputSet)
 
         if self.excludedTiltsMap:

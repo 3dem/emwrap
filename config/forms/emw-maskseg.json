@@ -1,0 +1,250 @@
+{
+    "name": "emw-maskseg",
+    "label": "EMwrap Mask Segmentation",
+    "help": "Make the masks of tomograms (e.g. the nuclear region) with a segmentation model (nnU-Net v2) trained on the masks of a few tomograms: the ones they already have, or masks that you draw or accept here.\n\n*Train & Infer*: train a model on the masks of some tomograms and predict the masks of all the other tomograms.\n*Train only*: only train the model.\n*Infer only*: predict the masks with the model of another emw-maskseg job.\n\n*Training masks*, one of ('Draw the training masks?'):\n- *No*: the masks the input tomograms already have, e.g. when the input is the output of emw-mask-draw or emw-apply-mask. The model is trained on all the tomograms with a mask, and the masks of the others are predicted.\n- *Yes*: draw or accept them here: open the wizard (the wand of the Drawings table). Each tomogram is shown with its input mask, if it has one: draw a new mask (contours on Z slices and the lamella borders), correct the input mask, or *accept* it as it is. **Only the tomograms with a drawn or an accepted mask are used for training** (at least 5); an input mask that is not accepted is not used. The masks are drawn when the job runs.\n\n*How it trains*: each tomogram and its mask are reduced to a coarse working grid (e.g. 40 Å/px). The network learns the mask from the tomogram on that grid. Some tomograms are kept out of the training to check the model on tomograms it has not seen (validation): report.json and the log give, for each one, the Dice (overlap of the predicted and the given mask: 1 is identical, above 0.9 is good) and the boundary error (in Å).\n\nOutput:\n*tomograms.star* (Tomograms): the input tomograms with the emwTomoMask column: the drawn / accepted masks and the predicted ones (masks/<tomoName>.mrc, int8 on the tomogram grid, 1 = mask), for the tomogram viewer (Mask button), emw-subset-particles ('Remove by tomogram mask'), emw-apply-mask, emw-pytom / emw-pytme (Apply mask) and emw-mask-draw (to correct the predictions).\n*model.json* (TomoMaskModel, when training): the model, for 'Infer only' in another job.\n*previews/<tomoName>.png*, *confidence.json*, *flagged.txt* (when predicting): the central slices with the mask outline, the confidence of each predicted mask and the ones to check. Some wrong masks are predicted with confidence: check the previews of all of them.\n\n*CITATION*:\nIsensee, F., Jaeger, P. F., Kohl, S. A., Petersen, J., & Maier-Hein, K. H. (2021). nnU-Net: a self-configuring method for deep learning-based biomedical image segmentation. Nature Methods, 18(2), 203-211.",
+    "wizards": [
+        {
+            "id": "mask_draw",
+            "label": "Draw tomogram masks",
+            "adaptor": "emwrap.base.wizards.MaskSegAdaptor",
+            "params": [
+                "drawings"
+            ]
+        }
+    ],
+    "sections": [
+        {
+            "label": "Input",
+            "params": [
+                {
+                    "name": "input_tomograms",
+                    "label": "Input tomograms:",
+                    "paramClass": "PathParam",
+                    "pointerClass": "Tomograms",
+                    "help": "tomograms.star of the tomograms. They may have masks already (the emwTomoMask column, e.g. of emw-mask-draw, emw-apply-mask or another emw-maskseg job): with 'Draw the training masks?' No the model is trained on them; with Yes the wizard shows them, to accept or correct them for the training."
+                },
+                {
+                    "name": "mode",
+                    "label": "Mode",
+                    "paramClass": "EnumParam",
+                    "choices": {
+                        "0": "Train & Infer",
+                        "1": "Train only",
+                        "2": "Infer only"
+                    },
+                    "default": "0",
+                    "help": "*Train & Infer*: train a model on the training masks (below), and predict the masks of all the other tomograms.\n*Train only*: train the model; the output tomograms have the training masks (and the input masks of the others).\n*Infer only*: predict the masks with the model of another emw-maskseg job."
+                },
+                {
+                    "name": "draw_masks",
+                    "label": "Draw the training masks?",
+                    "paramClass": "BooleanParam",
+                    "default": true,
+                    "condition": "mode != 2",
+                    "help": "Where the masks to train on come from.\n*Yes*: draw or accept them here, in the *Draw tomogram masks* wizard (the Drawings table below). Only the tomograms with a drawn or an accepted mask are used for training.\n*No*: use the masks the input tomograms already have (their emwTomoMask column), e.g. the output of emw-mask-draw or emw-apply-mask. The model is trained on all the tomograms with a mask (at least 5) and, with 'Train & Infer', the masks of the tomograms without one are predicted."
+                },
+                {
+                    "label": "Training masks",
+                    "paramClass": "Group",
+                    "condition": "mode != 2 && draw_masks",
+                    "params": [
+                        {
+                            "name": "drawings",
+                            "label": "Drawings",
+                            "paramClass": "TableParam",
+                            "help": "One row per tomogram of the training, filled by the *Draw tomogram masks* wizard (the wand): **only the tomograms with a drawn or an accepted mask are used for training** (at least 5).\n\n*Mode*: how the mask of the tomogram is made: *draw* (the region of the contours), *add* (the input mask plus the region), *subtract* (the input mask without the region), *keep* (the input mask, cut to the borders), *accept* (the input mask as it is) or *none* (no mask: the tomogram is not used, nor predicted).\n*Borders*: the lower and upper borders of the lamella, straight lines on Y or X slices: 'low y515: x,z x,z; high x500: z,y z,y'.\n*Contours*: closed polygons on slices of the tomogram, in voxels of the section: 'z240: x,y x,y x,y; ...'. Between two contours the shape is interpolated; beyond the first and last ones it is that of the nearest one, to the borders.\n\nThe masks are drawn when the job runs, as emw-mask-draw does.",
+                            "params": [
+                                {
+                                    "name": "tomo",
+                                    "label": "Tomogram",
+                                    "paramClass": "StringParam"
+                                },
+                                {
+                                    "name": "mode",
+                                    "label": "Mode",
+                                    "paramClass": "StringParam",
+                                    "help": "draw, add, subtract, keep, accept or none"
+                                },
+                                {
+                                    "name": "borders",
+                                    "label": "Borders",
+                                    "paramClass": "StringParam"
+                                },
+                                {
+                                    "name": "contours",
+                                    "label": "Contours",
+                                    "paramClass": "StringParam"
+                                }
+                            ],
+                            "condition": "mode != 2 && draw_masks"
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "label": "Training",
+            "params": [
+                {
+                    "name": "train.threshold",
+                    "label": "Mask threshold:",
+                    "paramClass": "FloatParam",
+                    "default": 0.5,
+                    "help": "Which voxels of the working grid are mask. Each working voxel averages many tomogram voxels, so on the mask edge it is partly inside (a value between 0 and 1). A voxel is mask when this value is >= the threshold.\n*0.5* (recommended): the edge stays where it was drawn.\nLower: the mask grows a little (up to half a working voxel); higher: it shrinks. For soft masks (values between 0 and 1), the threshold also sets where their edge is.",
+                    "condition": "mode != 2"
+                },
+                {
+                    "name": "train.working_angpix",
+                    "label": "Working pixel size (Å):",
+                    "paramClass": "FloatParam",
+                    "default": 40,
+                    "help": "Pixel size of the grid the network works on (the tomograms are reduced to it, and the predicted masks are brought back to the tomogram grid).\n*40 Å/px* (recommended): enough for large compartments such as the nucleus, and fast (a 1000 x 1000 x 500 tomogram at 7.84 Å/px becomes 196 x 196 x 98 voxels).\n*20 Å/px*: finer edges, but 8 times the voxels, so slower and more GPU memory.\nThe prediction uses the pixel size of the model.",
+                    "condition": "mode != 2"
+                },
+                {
+                    "name": "train.network",
+                    "label": "Network:",
+                    "paramClass": "EnumParam",
+                    "default": "0",
+                    "choices": {
+                        "0": "U-Net (nnU-Net default)",
+                        "1": "Residual encoder U-Net (ResEnc M)"
+                    },
+                    "help": "*U-Net (nnU-Net default)* (recommended): the standard nnU-Net 3D U-Net, fast and good for masks of compartments.\n*Residual encoder U-Net (ResEnc M)*: a larger network that nnU-Net recommends for difficult cases; it can be more accurate, but it is slower and needs more GPU memory.",
+                    "condition": "mode != 2"
+                },
+                {
+                    "name": "train.epochs",
+                    "label": "Epochs:",
+                    "paramClass": "EnumParam",
+                    "default": "250",
+                    "choices": {
+                        "50": "50",
+                        "100": "100",
+                        "250": "250",
+                        "500": "500",
+                        "1000": "1000 (nnU-Net default)"
+                    },
+                    "help": "How long to train (one epoch is 250 training steps). More epochs: a better fit, up to a point, and a longer run.\n*250* (recommended): about 1.5 h per model on one GPU at 40 Å/px.\n*50 / 100*: quick tests.\n*500 / 1000*: when the validation Dice of 250 is still improving (1000 is the nnU-Net default).",
+                    "condition": "mode != 2"
+                },
+                {
+                    "name": "train.folds",
+                    "label": "Folds:",
+                    "paramClass": "EnumParam",
+                    "default": "1",
+                    "choices": {
+                        "1": "1 (one validation split)",
+                        "5": "5 (cross-validation, an ensemble of 5 models)"
+                    },
+                    "help": "How the tomograms are split between training and validation.\n*1 (one validation split)*: one model, trained on most tomograms and checked on the rest ('Validation tomograms (%)'). The fastest, for tests.\n*5 (cross-validation)*: the tomograms are split in 5 groups and 5 models are trained, each one checked on one group and trained on the other four. Every tomogram is validated once, so the Dice is measured on all of them. The prediction averages the 5 models (more robust masks, and their disagreement flags uncertain ones). 5 times the training: use several GPUs.",
+                    "condition": "mode != 2"
+                },
+                {
+                    "name": "train.val_fraction",
+                    "label": "Validation tomograms (%):",
+                    "paramClass": "FloatParam",
+                    "default": 15,
+                    "condition": "mode != 2 && train.folds == 1",
+                    "help": "With 1 fold: about this percent of the tomograms is kept out for validation. With 'Split by session?', whole sessions are kept out, so it can be more."
+                },
+                {
+                    "name": "train.split_by_session",
+                    "label": "Split by session?",
+                    "paramClass": "BooleanParam",
+                    "default": true,
+                    "help": "Keep the tomograms of a session (the name without its position, e.g. 11082023_BrnoKrios_Arctis_Autotem) together, all in training or all in validation.\n*Yes* (recommended): the validation is on sessions the model has not seen, as the tomograms to predict usually are, so the Dice is not too optimistic. Needs at least 2 sessions (5 for 5 folds).\n*No*: tomograms are split one by one.",
+                    "condition": "mode != 2"
+                }
+            ]
+        },
+        {
+            "label": "Inference",
+            "params": [
+                {
+                    "name": "infer.model",
+                    "label": "Model:",
+                    "paramClass": "PathParam",
+                    "pointerClass": "TomoMaskModel",
+                    "help": "The model (model.json, TomoMaskModel) of another emw-maskseg job, or its folder.",
+                    "condition": "mode == 2"
+                },
+                {
+                    "name": "infer.only_missing",
+                    "label": "Only tomograms without a mask?",
+                    "paramClass": "BooleanParam",
+                    "default": true,
+                    "help": "Predict only the tomograms with no mask (emwTomoMask None, or no column) and keep the masks of the others. No: predict all of them (e.g. to compare with the existing masks).",
+                    "condition": "mode == 2"
+                },
+                {
+                    "name": "infer.threshold",
+                    "label": "Probability threshold:",
+                    "paramClass": "FloatParam",
+                    "default": 0.5,
+                    "help": "The mask is where the probability is >= the threshold.",
+                    "condition": "mode != 1"
+                },
+                {
+                    "name": "infer.cleanup",
+                    "label": "Clean up the masks?",
+                    "paramClass": "BooleanParam",
+                    "default": false,
+                    "help": "Keep only the main regions of each mask (those with at least 20% of the voxels of the largest one) and fill their holes: removes small scattered false regions. On the held-out test of the nuclear-region model it did not change the Dice or the particles in / out (0.805 vs 0.804).",
+                    "condition": "mode != 1"
+                },
+                {
+                    "name": "infer.uncertain_limit",
+                    "label": "Check masks above uncertain ratio:",
+                    "paramClass": "FloatParam",
+                    "expertLevel": 1,
+                    "help": "Masks with more uncertain voxels (probability 0.2-0.8) than this fraction of the mask are listed to be checked. Empty: 0.2 for a model of one fold, 0.5 for several folds (their mean probability has more uncertain voxels).",
+                    "allowsEmpty": true,
+                    "condition": "mode != 1"
+                },
+                {
+                    "name": "infer.disagreement_limit",
+                    "label": "Check masks above folds disagreement:",
+                    "paramClass": "FloatParam",
+                    "expertLevel": 1,
+                    "help": "Models with several folds: masks where the folds disagree (not all of them in the mask) in more than this fraction of the mask are listed to be checked. It catches wrong masks that a single model predicts with confidence. Small masks have higher values (more boundary for their volume). Empty: 0.6.",
+                    "allowsEmpty": true,
+                    "condition": "mode != 1"
+                }
+            ]
+        },
+        {
+            "label": "Compute",
+            "params": [
+                {
+                    "name": "gpus",
+                    "label": "GPUs:",
+                    "paramClass": "StringParam",
+                    "default": "1",
+                    "help": "GPUs: a number N (the first N GPUs) or GPU ids (e.g. 0,2). Each GPU trains one model (fold) at a time: with 5 folds on 4 GPUs, 4 train together and the fifth after them, so about twice the time of one fold."
+                },
+                {
+                    "name": "cpus",
+                    "label": "Threads:",
+                    "paramClass": "IntParam",
+                    "default": 8,
+                    "help": "Processes to prepare the tomograms (read and reduce them to the working grid), and data-loading processes of each model being trained (per GPU): e.g. 8 with 4 GPUs uses about 32 cores. The queue reserves at least its cores per GPU."
+                },
+                {
+                    "label": "Launchers",
+                    "paramClass": "Group",
+                    "collapsed": true,
+                    "params": [
+                        {
+                            "name": "launcher_maskseg",
+                            "label": "MaskSeg",
+                            "paramClass": "StringParam",
+                            "allowsEmpty": true,
+                            "help": "Launcher of the environment with nnU-Net v2 and PyTorch. Empty: the MASKSEG launcher of EMWRAP_CONFIG."
+                        }
+                    ]
+                }
+            ]
+        }
+    ]
+}

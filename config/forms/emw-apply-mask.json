@@ -1,0 +1,184 @@
+{
+    "name": "emw-apply-mask",
+    "label": "EMwrap Apply Mask",
+    "help": "Apply per-tomogram masks (e.g. segmentations of the nucleus or of another compartment) to a set of tomograms: each tomogram gets its selection mask, on its own grid.\n\nThe masks are MRC files, one per tomogram, matched by name (rlnTomoName): from a folder, or the masks of a tomograms set (e.g. to invert them or to leave out some).\n\nA mask and its tomogram share the center. With the same pixel size, a mask larger than the tomogram is cropped to the tomogram box. Where a smaller mask does not cover the tomogram, nothing is done: it is selected. Masks with another pixel size are an error unless 'Rescale masks' is set. Soft masks are fine: a voxel is inside where the mask is >= the threshold.\n\nOutput:\n*tomograms.star* (Tomograms): the tomograms, with the column emwTomoMask, the selection mask of each tomogram on its grid (masks/<tomoName>.mrc, 1 = selected). The tomogram viewer shows it over the tomogram (Mask button), emw-pytom / emw-pytme can use it as the tomogram mask (search only there), and emw-subset-particles ('Remove by tomogram mask') keeps the particles inside or outside of it.\n\nThe log and info.json have the masks of each tomogram.",
+    "sections": [
+        {
+            "label": "Input",
+            "params": [
+                {
+                    "name": "input_set",
+                    "label": "Input tomograms:",
+                    "paramClass": "PathParam",
+                    "pointerClass": "Tomograms",
+                    "help": "tomograms.star of the tomograms to mask. To keep the particles inside the masks of their tomograms (or outside of them), use emw-subset-particles ('Remove by tomogram mask') with the tomograms.star of this job."
+                },
+                {
+                    "name": "mask_source",
+                    "label": "Masks from:",
+                    "paramClass": "EnumParam",
+                    "choices": {
+                        "0": "A folder of MRC files",
+                        "1": "The masks of a tomograms set",
+                        "2": "The masks of the input tomograms"
+                    },
+                    "default": "0",
+                    "help": "*A folder of MRC files*: one mask per tomogram, matched by name (see 'Mask name pattern').\n*The masks of a tomograms set*: the masks of another tomograms set (its tomograms.star, emwTomoMask column: emw-apply-mask, emw-mask-draw or emw-maskseg), already on the tomogram grid, for these tomograms.\n*The masks of the input tomograms*: the masks the input tomograms already have, e.g. to invert them, to use another threshold or to leave out some ('Exclude masks')."
+                },
+                {
+                    "name": "masks_folder",
+                    "label": "Masks folder:",
+                    "paramClass": "PathParam",
+                    "condition": "mask_source == 0",
+                    "help": "Folder with the masks (.mrc, .rec or .map), one per tomogram. Use the browse button to select it."
+                },
+                {
+                    "name": "masks_pattern",
+                    "label": "Mask name pattern:",
+                    "paramClass": "StringParam",
+                    "condition": "mask_source == 0",
+                    "allowsEmpty": true,
+                    "help": "Optional file name pattern with {tomo} for the tomogram name, and the wildcards * and ? (e.g. rec_{tomo}_mask.mrc, or {tomo}*.mrc).\n\nEmpty: a file belongs to the tomogram whose name it contains as a whole word (Position_1 does not match Position_11; the longest name if several do). A tomogram with several files gets the shortest name (e.g. rec_X_mask.mrc rather than rec_X_membrane_mask.mrc), and the log lists the others: set a pattern to choose them."
+                },
+                {
+                    "name": "masks_tomograms",
+                    "label": "Tomograms with masks:",
+                    "paramClass": "PathParam",
+                    "pointerClass": "Tomograms",
+                    "condition": "mask_source == 1",
+                    "help": "tomograms.star with the emwTomoMask column (e.g. of emw-apply-mask, emw-mask-draw or emw-maskseg)."
+                },
+                {
+                    "name": "exclude_masks",
+                    "label": "Exclude masks:",
+                    "paramClass": "StringParam",
+                    "allowsEmpty": true,
+                    "help": "Optional names of masks not to use, separated by commas (e.g. wrong predictions of emw-maskseg): tomogram names (rlnTomoName) or mask file names, with or without the extension.\n\nTheir tomograms are then treated as tomograms without a mask (see 'Tomograms without a mask': kept without a mask by default, or left out; with 'Fail' they are left out). The log lists the excluded masks, and the names that are not of any mask."
+                }
+            ]
+        },
+        {
+            "label": "Selection",
+            "params": [
+                {
+                    "name": "threshold",
+                    "label": "Threshold:",
+                    "paramClass": "FloatParam",
+                    "default": 0.5,
+                    "help": "A voxel is inside the mask where its value is >= the threshold (0.5 for binary or 0-1 soft masks)."
+                },
+                {
+                    "name": "invert",
+                    "label": "Invert selection?",
+                    "paramClass": "BooleanParam",
+                    "default": false,
+                    "help": "Select the outside of the masks instead of the inside: the selection masks are 1 outside. The part of a tomogram not covered by its mask is always selected."
+                },
+                {
+                    "name": "no_mask",
+                    "label": "Tomograms without a mask:",
+                    "paramClass": "EnumParam",
+                    "choices": {
+                        "0": "Leave them out",
+                        "1": "Keep them unchanged",
+                        "2": "Fail"
+                    },
+                    "default": "1",
+                    "order": [
+                        "1",
+                        "0",
+                        "2"
+                    ],
+                    "help": "*Keep them unchanged*: they are not masked, they are in the output without a mask.\n*Leave them out*: the output has only the tomograms with a mask.\n*Fail*: the job fails if any tomogram has no mask."
+                },
+                {
+                    "name": "write_masks",
+                    "label": "Write the selection masks?",
+                    "paramClass": "BooleanParam",
+                    "default": true,
+                    "condition": "mask_source != 0",
+                    "help": "Write the selection mask of each tomogram on its grid (masks/<tomoName>.mrc, int8, the tomogram size: e.g. 240 MB for 782 x 782 x 392). The output tomograms.star has the masks (emwTomoMask) in both cases.\n*Yes*: the masks written here, e.g. when inverted or with another threshold.\n*No*: the output points to the masks of the tomograms set (already on the tomogram grid; no disk used).\nMasks of a folder are always written: they must be put on the tomogram grid."
+                }
+            ]
+        },
+        {
+            "label": "Geometry",
+            "params": [
+                {
+                    "name": "rescale",
+                    "label": "Rescale masks?",
+                    "paramClass": "BooleanParam",
+                    "default": false,
+                    "help": "Resample the masks to the tomogram pixel size (nearest neighbour, the same center) when they differ. Without it, a different pixel size is an error."
+                },
+                {
+                    "name": "mask_angpix",
+                    "label": "Mask pixel size (Å):",
+                    "paramClass": "FloatParam",
+                    "allowsEmpty": true,
+                    "help": "Pixel size of the masks, when their headers are wrong (e.g. masks resampled without updating the header). Empty: the one in each mask header."
+                },
+                {
+                    "name": "pixel_tolerance",
+                    "label": "Pixel size tolerance (%):",
+                    "paramClass": "FloatParam",
+                    "default": 1,
+                    "expertLevel": 1,
+                    "help": "Pixel sizes closer than this (percent of the tomogram one) are the same: no rescaling and no error."
+                },
+                {
+                    "name": "check_fov",
+                    "label": "Check the field of view?",
+                    "paramClass": "BooleanParam",
+                    "default": true,
+                    "help": "Fail if the mask box (X and Y, in Angstrom) differs from the tomogram one by more than the tolerance below: a wrong pixel size in the mask headers (set 'Mask pixel size'), or masks of other tomograms. Disable it for masks of only a part of the tomograms."
+                },
+                {
+                    "name": "fov_tolerance",
+                    "label": "Field of view tolerance (%):",
+                    "paramClass": "FloatParam",
+                    "default": 10,
+                    "condition": "check_fov",
+                    "expertLevel": 1
+                },
+                {
+                    "label": "Flip masks:",
+                    "paramClass": "Line",
+                    "help": "Flip the masks along these axes, for masks drawn on tomograms in another frame. E.g. masks of tomograms reconstructed with IMOD / TOMOMAN (EMPIAR depositions) applied to Warp tomograms: flip X and Z (a rotation of 180 degrees about Y). Check it in the viewer of the output tomograms.",
+                    "params": [
+                        {
+                            "name": "flip_x",
+                            "label": "X",
+                            "paramClass": "BooleanParam",
+                            "default": false
+                        },
+                        {
+                            "name": "flip_y",
+                            "label": "Y",
+                            "paramClass": "BooleanParam",
+                            "default": false
+                        },
+                        {
+                            "name": "flip_z",
+                            "label": "Z",
+                            "paramClass": "BooleanParam",
+                            "default": false
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "label": "Compute",
+            "params": [
+                {
+                    "name": "cpus",
+                    "label": "Threads:",
+                    "paramClass": "IntParam",
+                    "default": 8,
+                    "help": "Number of tomograms processed at the same time (processes), also the CPUs reserved in the queue. Each one needs about the size of its selection mask in memory (e.g. 500 MB for 998 x 998 x 498), and they read the masks and write the selection masks at the same time: more than 8-16 rarely helps, the disk is the limit."
+                }
+            ]
+        }
+    ]
+}

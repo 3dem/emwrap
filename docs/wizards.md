@@ -30,6 +30,12 @@ The wizards so far:
 - `GeometryMaskWizard`: the shapes (sphere, cylinder, box) of a binary mask,
   with the mask computed on the server (preview), used by
   `emw-geometry-mask`.
+- `MaskDrawWizard`: one mask per tomogram drawn with contours on Z slices
+  and the borders of the lamella (lines on Y / X slices), from scratch or
+  correcting the input masks, used by `emw-mask-draw`; the wizard only
+  draws, the job computes the masks (in parallel). `MaskSegWizard`: the
+  same for the training masks of `emw-maskseg` (only the drawn and the
+  accepted masks are used).
 
 ## Architecture
 
@@ -218,6 +224,12 @@ EMhub (`templates/project_widget_svc.html` → `blueprints/api.py`):
 | `POST /api/wizard_apply` | same + `outputs` | `Wizards.apply(...)` |
 | `POST /api/wizard_preview` | same + `outputs` | `Wizards.preview(...)` |
 
+On open, EMhub adds the `density` request to the `data` items with
+`kind: "volume"`, and the `pane` request (`/api/fetch_tomogram_pane`: the
+tomogram's VolumeViewer pane with its mask) to the items of `data` lists
+with `kind: "tomogram"`, so a wizard can list many tomograms and the viewer
+loads only the one shown.
+
 A `WizardError` is a `JobValidationError`, so `_handle_item` answers
 `{errors: [...], status: 1}`. The svc returns these errors (it does not show
 them) and emflow displays them.
@@ -368,10 +380,64 @@ them) and emflow displays them.
   `shapes` table; OK sets the soft edge and the rows (`ProtocolForm` sets a list, or a JSON list, returned for a
   `TableParam` as its rows).
 
+## Example: MaskDrawWizard
+
+- **Job** (`emwrap/base/mask_draw.py`, `emw-mask-draw`): input tomograms
+  (Tomograms, e.g. of emw-maskseg; or TomoCoordinates / TomoParticles,
+  `tomograms_star`: the masks are of their tomograms, the coordinates are
+  only shown by the wizard) and the `drawings` `TableParam`, one
+  row per drawn tomogram: `tomo`, `mode` (`draw`: the region of the
+  contours, replacing the input mask; `add`, `subtract`: with the input
+  mask; `keep`: the input mask, cut to the borders; `none`: no
+  mask), `borders`
+  (`"low y515: x,z x,z; high x500: z,y z,y"`: the lower and upper borders
+  of the lamella, lines on Y / X slices; each border is the plane through
+  the ends of its lines, least squares) and `contours` (`"z240: x,y x,y
+  x,y; ..."`, closed polygons in section voxels, one per slice; Y and X
+  slices are accepted too). The region: the signed distance to the edges
+  of each contour, interpolated linearly along its axis between contours
+  (the nearest one beyond the first and last), inside where <= 0 at the
+  voxel centers; with contours on several axes, where all of them are.
+  It runs in `cpus` processes, in two steps: the signed distance of each
+  contour (saved in `sdf/`, removed at the end), then chunks of Z slices
+  of each tomogram written into the mask file (`mrcfile.new_mmap`), so one
+  tomogram also uses all the processes. Output `masks/<tomoName>.mrc` (int8,
+  1 = mask) and `tomograms.star` with `emwTomoMask` (the drawn masks, and
+  the input ones of the others unless `keep_others` is No); `drawn.json`.
+- **Wizard** (`emwrap/base/wizards.py`): inputs `tomograms` and the rows.
+  No preview: the wizard only draws. `prepare()` lists the tomograms in
+  the order of the set (`kind: "tomogram"`, name, path, input mask,
+  dimensions from the MRC header, cached, pixel size, `coordinates` (the
+  input optimisation set, or None: EMhub adds the coordinates of the
+  tomogram, with the sets of its input mask, to its pane), and `flag` /
+  `confidence` from a `confidence.json` next to the tomograms.star); drawings of
+  unknown tomograms or invalid ones are left out with a warning.
+  `finalize()` validates every drawing (a mode that needs an input mask on
+  a tomogram without one is an error) and returns the rows in the order of
+  the set, without those that change nothing (`keep` without
+  borders). Older rows with `z_min` / `z_max` (a flat slab, removed) are
+  read without them.
+- **UI** (`MaskDrawWizard.tsx`): see the emflow-components skill; the
+  contours and borders are drawn with the VolumeViewer contour and border
+  tools.
+- **Adaptor** (`MaskDrawAdaptor`): the wand is on the `drawings` table; OK
+  sets its rows.
+- **Training masks** (`MaskSegWizard`, `MaskSegAdaptor`, `emw-maskseg`): the
+  same wizard and UI for the masks a model is trained on, with data
+  `training: true`. Only the tomograms with a drawn or an accepted mask are
+  used, so the UI also offers the mode `accept` (the input mask as it is: a
+  row of the table, not written again by the job) and says so; `finalize()`
+  warns below 5 training tomograms. The adaptor refuses to open with
+  `mode` 2 (Infer only) or with `draw_masks` No (the job then trains on
+  the masks of the input tomograms), and the form shows the table only
+  when the job trains and draws its masks. The job draws the masks with the same code as `emw-mask-draw`
+  (`mask_draw.MaskDrawer`). In `MaskDrawWizard` itself `accept` is an error.
+
 ## Tests
 
 ```bash
 python -m unittest emwrap.tests.test_wizards
+python -m unittest emwrap.tests.test_mask_draw
 ```
 
 The tests build a temporary project with STAR and MRC files and check form

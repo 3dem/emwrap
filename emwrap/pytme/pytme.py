@@ -57,7 +57,7 @@ class PyTME:
     _EXTRA_ARGS_ALIASES = {
         '--target': '-m', '--template': '-i', '--template-mask': '-I',
         '--output': '-o', '--angular-sampling': '-a', '--score': '-s',
-        '--cores': '-n'
+        '--cores': '-n', '--target-mask': '-M'
     }
 
     @classmethod
@@ -131,6 +131,11 @@ class PyTME:
         })
         if mask:
             args['-I'] = mask
+        # The tomogram mask: in 'match' only the MCC score uses it, the
+        # scores outside of it are set to 0 in 'postprocess' (below)
+        if tomoMask := batch.get('tomogram_mask', None):
+            tomoMask = batch.link(tomoMask, absolute=True)
+            args['--target-mask'] = tomoMask
 
         if angular := matchArgs.get('angular-sampling', None):
             args['-a'] = angular
@@ -237,6 +242,8 @@ class PyTME:
             ppBase['--min-boundary-distance'] = self._toVoxels(v, pixelSize)
         if ppArgs.get('mask-edges', False):
             ppBase['--mask-edges'] = ''
+        if tomoMask:
+            ppBase['--target-mask'] = tomoMask
         for k in ['min-score', 'n-false-positives']:
             if (v := ppArgs.get(k, None)) not in (None, ''):
                 ppBase[f'--{k}'] = v

@@ -1,0 +1,138 @@
+{
+    "name": "emw-subset-particles",
+    "label": "EMwrap Subset Particles",
+    "help": "Create a subset of the particles of a TomoCoordinates / TomoParticles set, chosen by the particles (a random selection of M particles, removing the duplicate and near-edge particles, or keeping the particles inside or outside the masks of their tomograms) or by their tomograms (an explicit list of tomogram names, or the names present or not in a second set). See 'Selection mode'.\n\nOutput: *optimisation_set.star* with the selected particles (particles.star) and their tomograms (tomograms.star; with 'Remove by tomogram mask', with the masks used in the emwTomoMask column).\n\nFor a subset of tomograms or tilt series, a random selection of tomograms or to exclude tilts, use emw-subset-ts.",
+    "sections": [
+        {
+            "label": "Input",
+            "params": [
+                {
+                    "name": "input_set",
+                    "label": "Input coordinates or particles:",
+                    "paramClass": "PathParam",
+                    "pointerClass": "TomoCoordinates, TomoParticles",
+                    "help": "optimisation_set.star of the coordinates (TomoCoordinates) or particles (TomoParticles) to select from."
+                },
+                {
+                    "name": "mode",
+                    "label": "Selection mode",
+                    "paramClass": "EnumParam",
+                    "choices": {
+                        "0": "Random selection of M particles",
+                        "1": "Remove duplicate / near-edge particles",
+                        "2": "Remove by tomogram mask",
+                        "3": "Explicit tomogram names list",
+                        "4": "Match names from a second set",
+                        "5": "Exclude names from a second set"
+                    },
+                    "default": "0",
+                    "help": "How the particles to keep are chosen: by the particles themselves (the first three modes) or by their tomograms (the last three, as emw-subset-ts: all the particles of the chosen tomograms are kept).\n\n*Random selection of M particles*: randomly pick M particles and keep only them and the tomograms they belong to.\n*Remove duplicate / near-edge particles*: the particles closer than 'Edge distance' to the tomogram box edges are removed and, of the others, of the particles of a tomogram closer than 'Duplicates distance' to each other, the one with the highest score is kept (rlnLCCmax, rlnAutopickFigureOfMerit, rlnScore, rlnConfidence or rlnMaxValueProbDistribution, the first one in the set), or the last one without a score, as Relion's 'remove duplicates'. The distances are computed by the job (positions in Angstrom, with the shifts). Every tomogram is kept.\n*Remove by tomogram mask*: keep the particles inside the mask of their tomogram (e.g. the nuclear region), or outside of it. The masks are those of the tomograms (the emwTomoMask column: emw-apply-mask, emw-mask-draw or emw-maskseg). Every tomogram with a mask is kept, also without particles left.\n*Explicit tomogram names list*: all the particles of the tomograms named in 'Subset Tomo Names'.\n*Match names from a second set*: all the particles of the tomograms whose rlnTomoName is also in another set (e.g. the tomograms of another particles set, or a curated tomograms set).\n*Exclude names from a second set*: all the particles of the tomograms whose rlnTomoName is not in another set."
+                },
+                {
+                    "name": "random_particles",
+                    "label": "Number of particles (M)",
+                    "paramClass": "IntParam",
+                    "condition": "mode == 0",
+                    "help": "Number of particles to randomly select from the input set. The output keeps only these particles and the tomograms they belong to."
+                },
+                {
+                    "name": "random_seed",
+                    "label": "Random seed (optional)",
+                    "paramClass": "IntParam",
+                    "condition": "mode == 0",
+                    "allowsEmpty": true,
+                    "help": "Optional seed for the random selection, so the same subset can be reproduced across runs. Leave empty to select a different random subset each time."
+                },
+                {
+                    "name": "duplicates_distance",
+                    "label": "Duplicates distance (A)",
+                    "paramClass": "FloatParam",
+                    "condition": "mode == 1",
+                    "allowsEmpty": true,
+                    "help": "Particles of the same tomogram closer than this distance (Angstrom) are duplicates (empty: none): only the one with the highest score (or the last one) is kept. The 'Coordinates Distances' view of an emw-coordinates-compare job shows the duplicates at any distance, and its 'Remove duplicates' button launches this mode."
+                },
+                {
+                    "name": "edge_distance",
+                    "label": "Edge distance (A)",
+                    "paramClass": "FloatParam",
+                    "condition": "mode == 1",
+                    "allowsEmpty": true,
+                    "help": "Particles closer than this distance (Angstrom) to the edges of the tomogram box (X, Y and Z; positions with the shifts, sizes from the tomograms.star) are removed, before the duplicates (empty: none). The 'Coordinates Distances' view of an emw-coordinates-compare job shows them at any distance."
+                },
+                {
+                    "name": "masks_tomograms",
+                    "label": "Tomograms with the masks:",
+                    "paramClass": "PathParam",
+                    "pointerClass": "Tomograms",
+                    "condition": "mode == 2",
+                    "allowsEmpty": true,
+                    "help": "tomograms.star with the masks of the tomograms (the emwTomoMask column): the output of emw-apply-mask (masks of a folder of MRC files), emw-mask-draw or emw-maskseg. The masks are matched to the tomograms of the input by name (rlnTomoName) and must be on the tomogram grid (the same pixel size), as those jobs write them.\n\nEmpty: the masks of the tomograms of the input set itself (e.g. coordinates picked in tomograms with masks)."
+                },
+                {
+                    "name": "mask_keep",
+                    "label": "Keep the particles:",
+                    "paramClass": "EnumParam",
+                    "condition": "mode == 2",
+                    "choices": {
+                        "0": "Inside the masks",
+                        "1": "Outside the masks"
+                    },
+                    "default": "0",
+                    "help": "*Inside the masks*: the particles where the mask of their tomogram is >= the threshold are kept, the others are removed.\n*Outside the masks*: the opposite.\n\nIn both cases a particle outside of the box of its mask is kept."
+                },
+                {
+                    "name": "threshold",
+                    "label": "Mask threshold:",
+                    "paramClass": "FloatParam",
+                    "default": 0.5,
+                    "condition": "mode == 2",
+                    "help": "A particle is inside the mask where its value is >= this threshold (0.5 for the 0 / 1 masks of emw-apply-mask, emw-mask-draw and emw-maskseg)."
+                },
+                {
+                    "name": "no_mask",
+                    "label": "Tomograms without a mask:",
+                    "paramClass": "EnumParam",
+                    "condition": "mode == 2",
+                    "choices": {
+                        "1": "Keep all their particles",
+                        "0": "Leave them out",
+                        "2": "Fail"
+                    },
+                    "default": "1",
+                    "help": "What to do with the tomograms that have no mask (or whose mask is excluded):\n\n*Keep all their particles*: they are not masked.\n*Leave them out*: the tomograms and their particles are not in the output.\n*Fail*: the job stops (not for the excluded masks, which are left out)."
+                },
+                {
+                    "name": "exclude_masks",
+                    "label": "Exclude masks:",
+                    "paramClass": "StringParam",
+                    "condition": "mode == 2",
+                    "allowsEmpty": true,
+                    "help": "Optional names of masks not to use, separated by commas (e.g. wrong predictions of emw-maskseg, its flagged.txt): tomogram names (rlnTomoName) or mask file names, with or without the extension. Their tomograms are then treated as tomograms without a mask."
+                },
+                {
+                    "name": "subset_tomo_names",
+                    "label": "Subset Tomo Names",
+                    "paramClass": "StringParam",
+                    "condition": "mode == 3",
+                    "help": "Space-separated list of rlnTomoName values: the particles of these tomograms are kept."
+                },
+                {
+                    "name": "subset_match_set",
+                    "label": "Second set (match by rlnTomoName):",
+                    "paramClass": "PathParam",
+                    "condition": "mode == 4",
+                    "pointerClass": "TiltSeriesMovies, TiltSeries, TiltSeriesAligned, Tomograms, TomoParticles, TomoCoordinates",
+                    "help": "Another STAR file containing an 'rlnTomoName' column (e.g. a tilt_series.star, tomograms.star, optimisation_set.star, or particles.star). The output keeps the particles of the tomograms of the input whose rlnTomoName also appears in this second set."
+                },
+                {
+                    "name": "subset_exclude_set",
+                    "label": "Second set (exclude by rlnTomoName):",
+                    "paramClass": "PathParam",
+                    "condition": "mode == 5",
+                    "pointerClass": "TiltSeriesMovies, TiltSeries, TiltSeriesAligned, Tomograms, TomoParticles, TomoCoordinates",
+                    "help": "Another STAR file containing an 'rlnTomoName' column (e.g. a tilt_series.star, tomograms.star, optimisation_set.star, or particles.star). The output keeps the particles of the tomograms of the input whose rlnTomoName does not appear in this second set."
+                }
+            ]
+        }
+    ]
+}
