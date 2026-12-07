@@ -22,6 +22,12 @@ It is a guide to choose the parameters before running relion_mask_create,
 not a replacement: the map is downscaled (block mean) to about 100 px and
 the distances are approximated by dilations with balls (FFT convolutions),
 so the mask is coarser and its edges are not exact.
+
+The block mean averages the noise out, so a threshold that looks clean on
+the downscaled map can select thousands of isolated voxels of the full-size
+one, each of which relion_mask_create extends into a ball. To show them, the
+threshold without a lowpass is applied to the maximum of each block
+(BinnedMap.peak): a block is in the mask if any of its voxels is.
 """
 
 import base64
@@ -39,8 +45,10 @@ _cache = OrderedDict()
 
 class BinnedMap:
     """ A map downscaled by an integer factor (block mean). """
-    def __init__(self, data, binning, angpix, dimensions):
+    def __init__(self, data, binning, angpix, dimensions, peak=None):
         self.data = data  # float32 (z, y, x)
+        # Maximum of each block (the data itself if not given or not binned)
+        self.peak = data if peak is None else peak
         self.binning = binning  # full-size voxels per voxel
         self.angpix = angpix  # A/px of the full-size map (None if unknown)
         self.dimensions = dimensions  # [X, Y, Z] of the full-size map
@@ -70,18 +78,24 @@ def load_binned_map(path, max_size=PREVIEW_SIZE):
         f = max(1, math.ceil(max(nz, ny, nx) / max_size))
         bz, by, bx = (math.ceil(n / f) for n in (nz, ny, nx))
         out = np.zeros((bz, by, bx), dtype=np.float32)
+        peak = out if f == 1 else np.zeros((bz, by, bx), dtype=np.float32)
         counts = np.zeros((by, bx), dtype=np.float32)
         # Voxels per block in y, x (the last blocks may be partial)
         cy = np.bincount(np.arange(ny) // f, minlength=by).astype(np.float32)
         cx = np.bincount(np.arange(nx) // f, minlength=bx).astype(np.float32)
         counts[:] = np.outer(cy, cx)
         for z in range(bz):
-            slab = np.asarray(vol[z * f:(z + 1) * f], dtype=np.float32).sum(axis=0)
+            block = np.asarray(vol[z * f:(z + 1) * f], dtype=np.float32)
+            if f > 1:
+                top = block.max(axis=0)
+                top = np.maximum.reduceat(top, np.arange(0, ny, f), axis=0)
+                peak[z] = np.maximum.reduceat(top, np.arange(0, nx, f), axis=1)
+            slab = block.sum(axis=0)
             slab = np.add.reduceat(slab, np.arange(0, ny, f), axis=0)
             slab = np.add.reduceat(slab, np.arange(0, nx, f), axis=1)
             out[z] = slab / (counts * min(f, nz - z * f))
 
-    binned = BinnedMap(out, f, angpix, [nx, ny, nz])
+    binned = BinnedMap(out, f, angpix, [nx, ny, nz], peak=peak)
     _cache[key] = binned
     while len(_cache) > _CACHE_SIZE:
         _cache.popitem(last=False)
@@ -130,10 +144,15 @@ def compute_mask(binned, threshold, lowpass=None, extend=0, soft_edge=0,
     angpix: A/px of the full-size map, overrides the one of the header
     """
     f = binned.binning
-    data = binned.data
+    # Without a lowpass, any full-size voxel over the threshold is in the
+    # mask of Relion: threshold the maximum of each block, not its mean
+    data = binned.peak
     pixelSize = angpix if angpix and angpix > 0 else binned.angpix
     if lowpass and lowpass > 0 and pixelSize:
-        data = _lowpass(data, pixelSize * f, lowpass)
+        filtered = _lowpass(binned.data, pixelSize * f, lowpass)
+        # (not filtered: the lowpass is finer than the downscaled map)
+        if filtered is not binned.data:
+            data = filtered
 
     # Pad, so the FFT convolutions do not wrap around the box
     ext = (extend or 0) / f

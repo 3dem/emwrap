@@ -53,35 +53,42 @@ class WarpExportParticlesAdaptor(WizardAdaptor):
 
 
 # Volume of the first class of a Relion iteration (e.g. run_it025_class001.mrc,
-# run_ct5_it025_class001.mrc)
-RELION_ITER_CLASS001 = re.compile(r'^(.*)_it(\d+)_class001\.mrc$')
+# run_ct5_it025_class001.mrc) or its first half map (run_it025_half1_class001.mrc)
+RELION_ITER_CLASS001 = re.compile(r'^(.*)_it(\d+)_(half1_)?class001\.mrc$')
 
 
 def relion_last_volume(project, particles):
-    """ Return the project path of the last Relion volume of the particles
-    STAR file of a Relion refinement (<prefix>_data.star): <prefix>_class001.mrc
-    (e.g. run_class001.mrc for run_data.star, or run_it025_class001.mrc for
-    run_it025_data.star) or, if not written yet, the class001 volume of the
-    last iteration with the same prefix. Raise WizardError if none is found. """
+    """ Return the project path of the Relion volume to show for the particles
+    STAR file of a Relion refinement (<prefix>_data.star).
+
+    A classification, or the last iteration of a refinement, writes
+    <prefix>_class001.mrc (run_class001.mrc for run_data.star). The
+    intermediate iterations of a 3D auto-refine only write the half maps, so
+    for run_it025_data.star the volume is run_it025_half1_class001.mrc. If
+    neither exists, return the volume of the last iteration with the same
+    prefix. Raise WizardError if none is found. """
     if not particles.endswith('_data.star'):
         raise WizardError(f"The particles should be a Relion _data.star file: "
                           f"{particles}")
     prefix = particles[:-len('_data.star')]
     volume = f'{prefix}_class001.mrc'
+    halfMap = f'{prefix}_half1_class001.mrc'
     join = lambda p: p if os.path.isabs(p) else project.join(p)
-    if os.path.exists(join(volume)):
-        return volume
+    for candidate in (volume, halfMap):
+        if os.path.exists(join(candidate)):
+            return candidate
 
     folder, base = os.path.split(prefix)
     iterations = []
     if os.path.isdir(join(folder or '.')):
         for fn in os.listdir(join(folder or '.')):
             if (m := RELION_ITER_CLASS001.match(fn)) and m.group(1) == base:
-                iterations.append((int(m.group(2)), fn))
+                # In the same iteration, the full volume before the half map
+                iterations.append((int(m.group(2)), not m.group(3), fn))
     if not iterations:
         raise WizardError(f"No Relion volume was found for the particles "
-                          f"{particles} (expected {volume}).")
-    return os.path.join(folder, max(iterations)[1])
+                          f"{particles} (expected {volume} or {halfMap}).")
+    return os.path.join(folder, max(iterations)[2])
 
 
 class WarpCreateSpeciesMaskAdaptor(WizardAdaptor):
