@@ -1,0 +1,161 @@
+"""
+Particles of an M species (emwrap.warp.m_species): reading the particles
+file, choosing the species of a population and selecting a subset by
+position, as used by Warp Export Particles ('M population') and by
+emw-warp-mtools_subset.
+
+    python -m unittest emwrap.tests.test_m_species
+
+Author: Daniel Marchan Torres
+"""
+
+import os
+import tempfile
+import unittest
+
+from emwrap.warp import m_species
+
+
+POPULATION = '''<?xml version="1.0" encoding="utf-8"?>
+<Population>
+\t<Param Name="Name" Value="Test" />
+\t<Species>
+\t\t<Species GUID="aaaa1111-0000-0000-0000-000000000000" Path="species/Ribo_aaaa1111/Ribo.species" />
+\t\t<Species GUID="bbbb2222-0000-0000-0000-000000000000" Path="species/Nuc_bbbb2222/Nuc.species" />
+\t</Species>
+\t<Sources>
+\t\t<Source GUID="cccc3333-0000-0000-0000-000000000000" Path="sources/A/warp_tiltseries/A.source" />
+\t</Sources>
+\t<LastRefinementOptions>
+\t\t<Param Name="NIterations" Value="3" />
+\t\t<Param Name="DoParticlePoses" Value="True" />
+\t</LastRefinementOptions>
+</Population>
+'''
+
+HEADER = '''
+data_
+
+loop_
+_wrpCoordinateX1 #1
+_wrpCoordinateY1 #2
+_wrpCoordinateZ1 #3
+_wrpAngleRot1 #4
+_wrpAngleTilt1 #5
+_wrpAnglePsi1 #6
+_wrpRandomSubset #7
+_wrpSourceName #8
+_wrpSourceHash #9
+'''
+
+ROWS = [
+    '  100.0  200.0  300.0   10.0  20.0  30.0  1   ts1.tomostar  HASH1\n',
+    '  500.0  600.0  700.0   11.0  21.0  31.0  2   ts1.tomostar  HASH1\n',
+    '  100.0  200.0  300.0   12.0  22.0  32.0  1   ts2.tomostar  HASH2\n',
+    '  900.0  900.0  900.0   13.0  23.0  33.0  2   ts2.tomostar  HASH2\n',
+]
+
+TWO_SAMPLES = '''
+data_
+
+loop_
+_wrpCoordinateX1 #1
+_wrpCoordinateY1 #2
+_wrpCoordinateZ1 #3
+_wrpCoordinateX2 #4
+_wrpCoordinateY2 #5
+_wrpCoordinateZ2 #6
+_wrpAngleRot1 #7
+_wrpAngleTilt1 #8
+_wrpAnglePsi1 #9
+_wrpAngleRot2 #10
+_wrpAngleTilt2 #11
+_wrpAnglePsi2 #12
+_wrpRandomSubset #13
+_wrpSourceName #14
+_wrpSourceHash #15
+  100.0 200.0 300.0  104.0 202.0 300.0  10 20 30  11 21 31  1  ts1.tomostar  HASH1
+'''
+
+
+class TestMSpecies(unittest.TestCase):
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.m = os.path.join(self.tmp.name, 'm')
+        for name in ('Ribo_aaaa1111', 'Nuc_bbbb2222'):
+            os.makedirs(os.path.join(self.m, 'species', name))
+        self.population = os.path.join(self.m, 'Test.population')
+        with open(self.population, 'w') as f:
+            f.write(POPULATION)
+        self.particles = os.path.join(self.m, 'species', 'Nuc_bbbb2222',
+                                      'Nuc_particles.star')
+        with open(self.particles, 'w') as f:
+            f.write(HEADER + ''.join(ROWS))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_species_file(self):
+        first = m_species.species_file(self.population)
+        self.assertTrue(first.endswith('species/Ribo_aaaa1111/Ribo.species'))
+        for wanted in ('Nuc', 'bbbb2222-0000-0000-0000-000000000000',
+                       'species/Nuc_bbbb2222/Nuc.species'):
+            sf = m_species.species_file(self.population, wanted)
+            self.assertTrue(sf.endswith('species/Nuc_bbbb2222/Nuc.species'), wanted)
+        self.assertEqual(m_species.particles_file(sf), self.particles)
+        with self.assertRaises(Exception):
+            m_species.species_file(self.population, 'Other')
+
+    def test_read(self):
+        sp = m_species.SpeciesParticles(self.particles)
+        self.assertEqual(len(sp), 4)
+        self.assertEqual(sp.samples, 1)
+        rows = list(sp.rows())
+        self.assertEqual(rows[1], (1, 'ts1', (500.0, 600.0, 700.0),
+                                   (11.0, 21.0, 31.0), '2'))
+        self.assertEqual(rows[3][1], 'ts2')
+
+    def test_temporal_samples(self):
+        with open(self.particles, 'w') as f:
+            f.write(TWO_SAMPLES)
+        sp = m_species.SpeciesParticles(self.particles)
+        self.assertEqual(sp.samples, 2)
+        _i, _name, xyz, angles, _subset = next(sp.rows())
+        self.assertEqual(xyz, (102.0, 201.0, 300.0))   # mean of the samples
+        self.assertEqual(angles, (10.0, 20.0, 30.0))   # first sample
+
+    def test_not_a_species_file(self):
+        with open(self.particles, 'w') as f:
+            f.write('\ndata_particles\n\nloop_\n_rlnTomoName #1\nts1\n')
+        with self.assertRaises(Exception):
+            m_species.SpeciesParticles(self.particles)
+
+    def test_match(self):
+        sp = m_species.SpeciesParticles(self.particles)
+        # Same position in two tilt series: the tilt series decides
+        keep, unmatched = m_species.match_particles(
+            sp, [('ts2', (100.2, 200.1, 299.9)), ('ts1', (500.0, 600.0, 700.0))])
+        self.assertEqual((keep, unmatched), ({1, 2}, 0))
+        # Too far, unknown tilt series and a particle selected twice
+        keep, unmatched = m_species.match_particles(
+            sp, [('ts1', (110.0, 200.0, 300.0)), ('ts9', (100.0, 200.0, 300.0)),
+                 ('ts1', (100.0, 200.0, 300.0)), ('ts1', (100.5, 200.0, 300.0))])
+        self.assertEqual((keep, unmatched), ({0}, 2))
+
+    def test_write_subset(self):
+        sp = m_species.SpeciesParticles(self.particles)
+        out = os.path.join(self.tmp.name, 'subset.star')
+        sp.write(out, {3, 0})
+        with open(out) as f:
+            self.assertEqual(f.read(), HEADER + ROWS[0] + ROWS[3])
+        again = m_species.SpeciesParticles(out)
+        self.assertEqual([r[1] for r in again.rows()], ['ts1', 'ts2'])
+        # Writing everything gives the input file back
+        sp.write(out, range(4))
+        with open(out) as f, open(self.particles) as g:
+            self.assertEqual(f.read(), g.read())
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,6 +1,6 @@
 {
     "name": "emw-warp-mtools",
-    "help": "Warp/MTools wrapper to create a population, add a data source, and define a species in one step. Runs: create_population, create_source, create_species.\n\n*REFERENCES*:\n[[https://warpem.github.io/warp/reference/mtools/api/mtools/?h=mtools][MTools API]]",
+    "help": "Warp/MTools wrapper to create a population, add a data source, and define a species in one step. Runs: create_population, create_source, create_species.\n\nTo refine several species together in M, set *Add to population* to the population of a previous job: the species is then added to a copy of that population instead of creating a new one.\n\n*REFERENCES*:\n[[https://warpem.github.io/warp/reference/mtools/api/mtools/?h=mtools][MTools API]]",
     "wizards": [
         {
             "id": "mask",
@@ -21,7 +21,15 @@
                             "name": "create_population.name",
                             "label": "Population name:",
                             "paramClass": "StringParam",
-                            "help": "Required (-n, --name). Name of the new population. The .population file will be <directory>/<name>.population"
+                            "help": "Required (-n, --name). Name of the new population. The .population file will be <directory>/<name>.population. Not used when adding to an existing population."
+                        },
+                        {
+                            "name": "input_population",
+                            "label": "Add to population (optional):",
+                            "paramClass": "PathParam",
+                            "pointerClass": "WarpPopulation",
+                            "allowsEmpty": true,
+                            "help": "Leave empty to create a new population.\n\nSet it to the .population file of a previous job (create population or MCore) to add the species to that population, so that both species are refined together in M. The population is copied into this job; the previous job is not modified.\n\nOnly the particles in tilt series of the population sources are used, the others are left out (the numbers are in the job log). The particles must come from the same tilt series alignment as the sources.\n\nThe species name must be different from the ones of the population, and its pixel size (*Resample pixel size*) must be the same: M rebuilds a species at the wrong scale when the species of a population have different pixel sizes."
                         }
                     ]
                 },
@@ -33,7 +41,7 @@
                             "name": "sources",
                             "label": "Sources:",
                             "paramClass": "TableParam",
-                            "help": "Define one or more data sources. Each source name must not contain spaces.",
+                            "help": "Define one or more data sources. Each source name must not contain spaces.\n\nWhen adding to an existing population the sources are optional: leave the table empty to use the sources of the population, or list new sources for tilt series that the population does not have yet (a tilt series cannot be in two sources).",
                             "params": [
                                 {
                                     "name": "name",
@@ -91,10 +99,25 @@
                     "help": "Point symmetry (-s, --sym). E.g. C1, D7, O. Default: C1."
                 },
                 {
+                    "name": "input_species_population",
+                    "label": "Species from population (optional):",
+                    "paramClass": "PathParam",
+                    "pointerClass": "WarpPopulation",
+                    "allowsEmpty": true,
+                    "help": "Leave empty to make the species from a RELION refinement (particles and mask below).\n\nSet it to the .population file of an M job to use a species that M already refined: its particles, with the poses and half-sets of M, its half maps and its mask are taken from that population. The particles and the mask below are then not needed (a mask given here replaces the one of the species).\n\nUse it with *Add to population* to refine in one population two species that were refined separately."
+                },
+                {
+                    "name": "input_species",
+                    "label": "Species name (optional):",
+                    "allowsEmpty": true,
+                    "help": "Name of the species to take from *Species from population*. Empty: its first species."
+                },
+                {
                     "name": "create_species.particles_relion",
                     "label": "Particles (RELION _data.star):",
                     "paramClass": "PathParam",
                     "pointerClass": "TomoParticles",
+                    "allowsEmpty": true,
                     "help": "Path to ${RELION_PREFIX}_data.star particle metadata from RELION (--particles_relion). It is expected to have the same particle names as the half-maps."
                 },
                 {
@@ -102,14 +125,15 @@
                     "label": "Mask:",
                     "paramClass": "PathParam",
                     "pointerClass": "VolumeMask",
-                    "help": "Required (-m, --mask). Path to a tight binary mask file. M will automatically expand and smooth it based on current resolution."
+                    "allowsEmpty": true,
+                    "help": "Required (-m, --mask), unless the species comes from a population. Path to a tight binary mask file. M will automatically expand and smooth it based on current resolution."
                 },
                 {
                     "name": "create_species.angpix_resample",
                     "label": "Resample pixel size (\u00c5/px):",
                     "allowsEmpty": true,
                     "paramClass": "FloatParam",
-                    "help": "Resample half-maps and masks to this pixel size (--angpix_resample)."
+                    "help": "Resample half-maps and masks to this pixel size (--angpix_resample).\n\nWhen adding to an existing population, use the pixel size of its species."
                 },
                 {
                     "name": "create_species.lowpass",

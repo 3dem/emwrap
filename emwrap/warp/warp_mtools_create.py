@@ -15,6 +15,8 @@
 # **************************************************************************
 
 import os
+import xml.etree.ElementTree as ET
+from collections import Counter
 
 from emtools.utils import FolderManager
 from emtools.jobs import Batch, Args
@@ -27,6 +29,19 @@ class WarpMtoolsCreate(WarpBasePipeline):
     """ Script to run MTools create_population, create_source, and create_species.
     Uses form emw-warp-mtools_create.json and follows the command structure
     from sample_scripts/MCore_alliters.txt.
+
+    With 'input_population' the species is added to an existing population
+    (the one of a previous emw-warp-mtools_create or emw-warp-mcore job)
+    instead of creating a new one, so that several species can be refined
+    together in M. The input population is copied into this job, the sources
+    table becomes optional (its rows are added as new sources) and only the
+    particles in tilt series of the population sources are used. The new
+    species must have the pixel size of the species of the population.
+
+    With 'input_species_population' the new species is a species already
+    refined by M (the population of an emw-warp-mcore job): its particles,
+    with the poses and half-sets of M, its half maps and its mask are taken
+    from that population instead of from a Relion refinement.
     """
     name = 'emw-warp-mtools_create'
     SOURCES = 'sources'
@@ -38,9 +53,183 @@ class WarpMtoolsCreate(WarpBasePipeline):
         'rlnTomoTiltSeriesPixelSize', 'wrpTomostar',
     )
 
+    INPUT_POPULATION = 'input_population'
+    INPUT_SPECIES_POPULATION = 'input_species_population'
+    INPUT_SPECIES = 'input_species'
+
+    def _warpParticlesStarName(self):
+        """ Name of the Warp particles STAR under m/.
+
+        When a species is added to an existing population, the file of the
+        first species (warp_particles.star) is kept: the M jobs read the
+        acquisition from it. The new species gets its own file.
+        """
+        if not self._inputPopulation():
+            return self.WARP_PARTICLES_STAR
+        root, ext = os.path.splitext(self.WARP_PARTICLES_STAR)
+        return f"{root}_{self._speciesName()}{ext}"
+
     def _warpParticlesStarPath(self):
         """Project-relative path to the Warp particles STAR under m/."""
-        return f'{self.M}/{self.WARP_PARTICLES_STAR}'
+        return f'{self.M}/{self._warpParticlesStarName()}'
+
+    def _inputPopulation(self):
+        """ Return (input job folder, population file name) when the species
+        has to be added to an existing population, None to create a new one.
+        """
+        pop = str(self._args.get(self.INPUT_POPULATION, '') or '').strip()
+        if not pop:
+            return None
+        if '/m/' not in pop or not pop.endswith('.population'):
+            raise Exception(
+                f"Input population must be the .population file of a previous "
+                f"job (<job folder>/m/<name>.population), got: '{pop}'")
+        folder, name = pop.split('/m/', 1)
+        return folder, name
+
+    def _inputSpecies(self):
+        """ Return the .species file (project path) of the species refined
+        by M to take the particles, half maps and mask from, or None. """
+        pop = str(self._args.get(self.INPUT_SPECIES_POPULATION, '') or '').strip()
+        if not pop:
+            return None
+        if not pop.endswith('.population') or not self.project.exists(pop):
+            raise Exception(
+                f"'Species from population' must be the .population file of a "
+                f"previous M job, got: '{pop}'")
+        from .m_species import species_file
+        return self.toProjectPath(species_file(
+            self.project.join(pop), self._args.get(self.INPUT_SPECIES, '')))
+
+    def _relink(self, path):
+        """ Link a project file into the job folder, replacing the link of
+        a previous run of the job. """
+        dest = self.join(os.path.basename(path))
+        if os.path.islink(dest):
+            os.remove(dest)
+        return self.link(path)
+
+    def _prepareSpeciesParticles(self, speciesFile, ts_names=None):
+        """ Write the particles of a species refined by M under m/, only
+        those of the tilt series of the population when ts_names is given.
+        Return (project path of the file, number of temporal samples). """
+        from .m_species import particles_file, SpeciesParticles
+        particles = SpeciesParticles(self.project.join(particles_file(speciesFile)))
+        keep = set(range(len(particles)))
+        if ts_names is not None:
+            names = {os.path.splitext(n)[0] for n in ts_names}
+            keep, missing = set(), Counter()
+            for i, name, _xyz, _angles, _subset in particles.rows():
+                if name in names:
+                    keep.add(i)
+                else:
+                    missing[name] += 1
+            self.log(f"Particles in tilt series of the population sources: "
+                     f"{len(keep)} of {len(particles)}.")
+            if missing:
+                examples = ', '.join(sorted(missing)[:3])
+                self.log(f"Left out {len(particles) - len(keep)} particles of "
+                         f"{len(missing)} tilt series that are not in any "
+                         f"source of the population (e.g. {examples}).")
+            if not keep:
+                raise Exception(
+                    "None of the particles of the input species is in a tilt "
+                    "series of the population sources.")
+            self._checkAmbiguousTiltSeries(
+                ts_names, {f'{n}.tomostar' for n in names - set(missing)})
+        out = f'{self.M}/m_particles_{self._speciesName()}.star'
+        particles.write(self.join(out), keep)
+        return out, particles.samples
+
+    def _populationName(self):
+        """ Name of the population of this job (without .population). """
+        if inputPop := self._inputPopulation():
+            return os.path.splitext(os.path.basename(inputPop[1]))[0]
+        return self._args.get('create_population.name', 'population')
+
+    def _speciesName(self):
+        return str(self._args.get('create_species.name', '') or '').strip()
+
+    @staticmethod
+    def _sourceTiltSeries(source_file):
+        """ Names of the tilt series (or frame series) listed in a .source
+        file, as M writes them (e.g. 'TS_45.tomostar'). """
+        root = ET.parse(source_file).getroot()
+        return {f.get('Name') for f in root.iter('File') if f.get('Name')}
+
+    @classmethod
+    def _populationTiltSeries(cls, population):
+        """ Return {tilt series name: [source names]} for a WarpPopulation. """
+        sources = {}
+        for source in population.Sources:
+            name = source['name']
+            for ts in cls._sourceTiltSeries(population.getSource(name)):
+                sources.setdefault(ts, []).append(name)
+        return sources
+
+    @staticmethod
+    def _checkAmbiguousTiltSeries(ts_sources, ts_names):
+        """ Fail if some of the given tilt series are in more than one source.
+
+        MTools create_species cannot assign the particles of such a tilt
+        series and stops without creating the species.
+        """
+        shared = sorted(ts for ts in ts_names
+                        if len(ts_sources.get(ts, [])) > 1)
+        if shared:
+            raise Exception(
+                f"{len(shared)} tilt series with particles are in more than "
+                f"one source of the population (e.g. '{shared[0]}' in "
+                f"sources {ts_sources[shared[0]]}). MTools cannot assign "
+                f"their particles: add only sources with tilt series that "
+                f"the population does not have yet.")
+
+    # Species of one population must have the same pixel size (in A)
+    PIXEL_SIZE_TOLERANCE = 0.001
+
+    @staticmethod
+    def _speciesPixelSizes(population):
+        """ Return {species name: pixel size} of a WarpPopulation. """
+        return {s['name']: float(population.getSpecies(s['name'])['PixelSize'])
+                for s in population.Species}
+
+    @classmethod
+    def _checkSpeciesPixelSize(cls, pixel_sizes, name, pixel_size):
+        """ Fail if a species would not have the pixel size of the others.
+
+        When the species of a population have different pixel sizes, MCore
+        (seen with Warp 2.0.0dev36) rebuilds a species at the scale of
+        another one: a nucleosome at 1.91 A/px added to ribosomes at
+        1.273 A/px came out enlarged 1.5 times.
+        """
+        others = {n: ps for n, ps in pixel_sizes.items()
+                  if n != name and abs(ps - pixel_size) > cls.PIXEL_SIZE_TOLERANCE}
+        if others:
+            raise Exception(
+                f"Species '{name}' has a pixel size of {pixel_size:g} A, but "
+                f"the population has species with another one: {others}. "
+                f"M rebuilds a species at the wrong scale when the species of "
+                f"a population have different pixel sizes. Set 'Resample "
+                f"pixel size' to {next(iter(others.values())):g}.")
+
+    @staticmethod
+    def _filterParticlesBySources(table, ts_names):
+        """ Keep the particles whose rlnTomoName is a tilt series of the
+        population sources. Return (table, Counter of the left-out names).
+
+        MTools create_species refuses to run when some particles are not in
+        any source (unless --ignore_unmatched, that drops them silently).
+        """
+        names = set(ts_names)
+        names.update(os.path.splitext(n)[0] for n in ts_names)
+        out = Table(table.getColumnNames())
+        missing = Counter()
+        for row in table:
+            if row.rlnTomoName in names:
+                out.addRow(row)
+            else:
+                missing[row.rlnTomoName] += 1
+        return out, missing
 
     def _findHalfMap(self, particles_relion, i):
         """ Return the Relion half map matching a particles STAR file.
@@ -111,7 +300,7 @@ class WarpMtoolsCreate(WarpBasePipeline):
         """Collect tomograms.star files used to match particle rlnTomoName."""
         tomograms_stars = set()
 
-        for source in self._get_sources():
+        for source in self._get_sources(required=False):
             star = os.path.join(source['warp_folder'], self.TOMO_METADATA_STAR)
             if self.projectExists(star):
                 tomograms_stars.add(self.toProjectPath(star))
@@ -228,8 +417,14 @@ class WarpMtoolsCreate(WarpBasePipeline):
             out_table.addRowValues(**row_values)
         return out_table
 
-    def _prepareParticlesRelionForWarp(self, particles_relion):
-        """Prepare a Warp-compatible particles STAR for create_species."""
+    def _prepareParticlesRelionForWarp(self, particles_relion, ts_names=None):
+        """Prepare a Warp-compatible particles STAR for create_species.
+
+        Args:
+            particles_relion: Relion particles STAR file.
+            ts_names: {tilt series: [sources]} of the population. If given,
+                only the particles of these tilt series are written.
+        """
         if prepared := getattr(self, '_prepared_particles_relion', None):
             return prepared
 
@@ -248,7 +443,27 @@ class WarpMtoolsCreate(WarpBasePipeline):
         converted_table = self._convertParticlesTableToWarp(
             particles_table, tomo_lookup, optics_ps)
 
-        out_star = self.join(self.M, self.WARP_PARTICLES_STAR)
+        if ts_names is not None:
+            total = converted_table.size()
+            converted_table, missing = self._filterParticlesBySources(
+                converted_table, ts_names)
+            kept = converted_table.size()
+            self.log(f"Particles in tilt series of the population sources: "
+                     f"{kept} of {total}.")
+            if missing:
+                examples = ', '.join(sorted(missing)[:3])
+                self.log(f"Left out {total - kept} particles of "
+                         f"{len(missing)} tilt series that are not in any "
+                         f"source of the population (e.g. {examples}).")
+            if not kept:
+                raise Exception(
+                    "None of the particles is in a tilt series of the "
+                    "population sources. Check that the particles and the "
+                    "sources come from the same tilt series.")
+            self._checkAmbiguousTiltSeries(
+                ts_names, {row.rlnTomoName for row in converted_table})
+
+        out_star = self.join(self.M, self._warpParticlesStarName())
         all_tables = StarFile.getTablesDict(abs_path)
         with StarFile(out_star, 'w') as sf_out:
             sf_out.writeTimeStamp()
@@ -274,6 +489,13 @@ class WarpMtoolsCreate(WarpBasePipeline):
         if inputStar := super()._get_acquisition_input_star():
             return inputStar
 
+        if inputPop := self._inputPopulation():
+            star = os.path.join(inputPop[0], self.M, self.WARP_PARTICLES_STAR)
+            if self.projectExists(star):
+                self.log(f"Using acquisition metadata from the input "
+                         f"population: {star}")
+                return self.toProjectPath(star)
+
         for source in self._parse_sources_param():
             if not isinstance(source, dict):
                 continue
@@ -291,12 +513,19 @@ class WarpMtoolsCreate(WarpBasePipeline):
                     return star_path
         return None
 
-    def _get_sources(self):
-        """Return validated source rows from the sources TableParam."""
+    def _get_sources(self, required=True):
+        """Return validated source rows from the sources TableParam.
+
+        Args:
+            required: fail if there is no source. Sources are optional when
+                the species is added to an existing population.
+        """
         sources = self._parse_sources_param()
 
         if not sources:
-            raise Exception("At least one source is required.")
+            if required:
+                raise Exception("At least one source is required.")
+            return []
 
         result = []
         seen_names = set()
@@ -318,26 +547,78 @@ class WarpMtoolsCreate(WarpBasePipeline):
             seen_names.add(name)
             result.append({'name': name, 'warp_folder': warp_folder})
 
-        if not result:
+        if not result and required:
             raise Exception("At least one source is required.")
         return result
 
+    def _importPopulation(self, inputPop):
+        """ Copy the population of a previous job into this one and check
+        that the new species and sources can be added to it.
+        Return the population path, relative to this job folder.
+        """
+        input_warp, pop_file = inputPop
+        if not self.projectExists(os.path.join(input_warp, self.M, pop_file)):
+            raise Exception(f"Input population does not exist: "
+                            f"{input_warp}/{self.M}/{pop_file}")
+        if name := str(self._args.get('create_population.name', '')).strip():
+            if name != self._populationName():
+                self.log(f"Ignoring population name '{name}': the species is "
+                         f"added to population '{self._populationName()}'.")
+
+        self.log(f"Adding species '{self._speciesName()}' to the population "
+                 f"{pop_file} of {input_warp}")
+        self._importInputs(input_warp, keys=[self.M])
+        pop_path = f"{self.M}/{pop_file}"
+        population = WarpPopulation(self.join(pop_path))
+
+        species = [s['name'] for s in population.Species]
+        if self._speciesName() in species:
+            raise Exception(
+                f"Population '{population.Name}' already has a species "
+                f"named '{self._speciesName()}'. Use another species name.")
+        existing = [s['name'] for s in population.Sources]
+        if clash := [s['name'] for s in self._get_sources(required=False)
+                     if s['name'] in existing]:
+            raise Exception(
+                f"Population '{population.Name}' already has source(s) "
+                f"named {clash}. Use other source names, or leave the sources "
+                f"empty to use only the ones of the population.")
+        self.log(f"Input population '{population.Name}': species {species}, "
+                 f"sources {existing}")
+
+        # Checked again after create_species, with the pixel size it wrote
+        resample = str(self._args.get('create_species.angpix_resample', '')
+                       or '').strip()
+        if resample:
+            self._checkSpeciesPixelSize(self._speciesPixelSizes(population),
+                                        self._speciesName(), float(resample))
+        return pop_path
+
     def runBatch(self, batch, **kwargs):
         self._prepared_particles_relion = None
-        batch.mkdir(self.M)
-        pop_name = self._args.get('create_population.name', 'population')
-        args = Args({
-            'MTools': 'create_population',
-            '--directory': self.M,
-            '--name': pop_name
-        })
-        self.batch_execute('create_population', batch, args, call=True)
-        pop_path = f"{self.M}/{pop_name}.population"
+        species_name = self._speciesName()
+        if not species_name:
+            raise Exception("create_species.name is required.")
 
-        if not self.exists(pop_path):
-            raise Exception(f"create_population: Error, population file was not generated: {pop_path}")
+        inputPop = self._inputPopulation()
+        if inputPop:
+            pop_path = self._importPopulation(inputPop)
+        else:
+            batch.mkdir(self.M)
+            pop_name = self._populationName()
+            args = Args({
+                'MTools': 'create_population',
+                '--directory': self.M,
+                '--name': pop_name
+            })
+            self.batch_execute('create_population', batch, args, call=True)
+            pop_path = f"{self.M}/{pop_name}.population"
 
-        sources = self._get_sources()
+            if not self.exists(pop_path):
+                raise Exception(f"create_population: Error, population file was not generated: {pop_path}")
+
+        # New sources are optional when adding to an existing population
+        sources = self._get_sources(required=not inputPop)
         self.mkdir(self.M, self.SOURCES)
 
         pop_arg = '--population'
@@ -385,13 +666,22 @@ class WarpMtoolsCreate(WarpBasePipeline):
                 raise Exception(f"Expected file '{key}' does not exist: {value}")
             return True
 
-        original_particles_relion = str(
+        # When adding to a population, its sources decide which particles
+        # can be used.
+        ts_names = None
+        if inputPop:
+            ts_names = self._populationTiltSeries(
+                WarpPopulation(self.join(pop_path)))
+            self.log(f"Tilt series in the population sources: {len(ts_names)}")
+
+        inputSpecies = self._inputSpecies()
+        original_particles_relion = '' if inputSpecies else str(
             self._args.get('create_species.particles_relion', '')).strip()
         prepared_particles_relion = None
         if original_particles_relion and _validate(
                 'particles STAR', original_particles_relion):
             prepared_particles_relion = self._prepareParticlesRelionForWarp(
-                original_particles_relion)
+                original_particles_relion, ts_names=ts_names)
 
         # MTools create_species ${POPULATION} --name ... --diameter ... etc.
         args = Args({
@@ -401,19 +691,33 @@ class WarpMtoolsCreate(WarpBasePipeline):
 
         subargs = self.get_subargs('create_species', '--')
         subargs = {k: v for k, v in subargs.items() if v is not None and str(v).strip() != ''}
-        species_name = str(self._args.get('create_species.name', '')).strip()
-        if not species_name:
-            raise Exception("create_species.name is required.")
+
+        if inputSpecies:
+            # Particles (poses and half-sets of M), half maps and mask of a
+            # species refined by M
+            self.log(f"Species taken from {inputSpecies}")
+            subargs.pop('--particles_relion', None)
+            particles_m, samples = self._prepareSpeciesParticles(
+                inputSpecies, ts_names=ts_names)
+            subargs['--particles_m'] = particles_m
+            if samples > 1:
+                subargs['--temporal_samples'] = samples
+            if not subargs.get('--mask'):
+                subargs['--mask'] = inputSpecies.replace('.species', '_mask.mrc')
+            for i in range(1, 3):
+                half = inputSpecies.replace('.species', f'_half{i}.mrc')
+                if _validate(f'half{i} map', half):
+                    subargs[f'--half{i}'] = self._relink(half)
 
         if _validate('mask', subargs.get('--mask', '')):
-            subargs['--mask'] = self.link(subargs['--mask'])
+            subargs['--mask'] = self._relink(subargs['--mask'])
 
         if prepared_particles_relion:
             subargs['--particles_relion'] = self._warpParticlesStarPath()
             for i in range(1, 3):
                 half = self._findHalfMap(original_particles_relion, i)
                 if _validate(f'half{i} map', half):
-                    subargs[f'--half{i}'] = self.link(half)
+                    subargs[f'--half{i}'] = self._relink(half)
 
         extra = Args.fromString(self._args.get('extra_create_species', ''))
         args.update(subargs)
@@ -421,6 +725,12 @@ class WarpMtoolsCreate(WarpBasePipeline):
         self.batch_execute('create_species', batch, args, call=True)
         population = WarpPopulation(self.join(pop_path))
         population.getSpecies(species_name)
+        pixel_sizes = self._speciesPixelSizes(population)
+        self.log(f"Population '{population.Name}' has species (pixel size): "
+                 f"{pixel_sizes}")
+        if inputPop:
+            self._checkSpeciesPixelSize(pixel_sizes, species_name,
+                                        pixel_sizes[species_name])
 
         self.updateBatchInfo(batch)
 
@@ -432,7 +742,7 @@ class WarpMtoolsCreate(WarpBasePipeline):
         'only_output' the checks done by runBatch are skipped altogether.
         """
         self.log("Registering output population and species.")
-        pop_name = self._args.get('create_population.name', 'population')
+        pop_name = self._populationName()
         population_file = batch.join(self.M, f"{pop_name}.population")
 
         if not os.path.isfile(population_file):
@@ -461,7 +771,10 @@ class WarpMtoolsCreate(WarpBasePipeline):
         batch = Batch(id=self.name, path=self.path)
         input_run = self._args.get('input_run')
         if self._args.get('__j') != 'only_output':
-            self.log("Running MTools create_population, create_source, create_species.")
+            if self._inputPopulation():
+                self.log("Running MTools create_species on an existing population.")
+            else:
+                self.log("Running MTools create_population, create_source, create_species.")
             self.runBatch(batch, input_run=input_run)
         else:
             self.log("Received special argument 'only_output', only registering outputs.")
