@@ -182,6 +182,11 @@ class ProcessingConfig:
             "label": "Warp M Resample",
             "output": "WarpMResample"
         },
+        "emw-warp-mtools_subset": {
+            "launcher": "emwrap.warp.warp_mtools_subset",
+            "label": "Warp M Subset Species",
+            "output": "WarpMSubset"
+        },
         "relion.motioncorr.tomo": {
             "launcher": "emwrap.relion.native",
             "label": "Relion Motion Correction",

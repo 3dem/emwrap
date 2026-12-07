@@ -22,9 +22,25 @@
                             "name": "input_coordinates",
                             "label": "Input coordinates:",
                             "pattern": "",
-                            "help": "REQUIRED. Input coordinates from optimisation_set.star or particles.star.",
+                            "help": "Input coordinates from optimisation_set.star or particles.star. REQUIRED unless 'M population' is given.",
                             "paramClass": "PathParam",
-                            "pointerClass": "TomoCoordinates"
+                            "pointerClass": "TomoCoordinates",
+                            "allowsEmpty": true
+                        },
+                        {
+                            "name": "input_population",
+                            "label": "M population (optional):",
+                            "paramClass": "PathParam",
+                            "pointerClass": "WarpPopulation",
+                            "allowsEmpty": true,
+                            "help": "Population file of an M job (for example WarpMCore/job141/m/Nucleosome.population). When given, the particles of the species are exported instead of the input coordinates, with the positions and angles refined by M and with the tilt series refined by M (the source of the population that holds the input tomograms). Use it to classify in RELION after M: export, run Class3D without alignment and select the particles in the population with the 'Warp M subset species' job. One export job per source of the population: the input tomograms choose the source."
+                        },
+                        {
+                            "name": "input_species",
+                            "label": "Species:",
+                            "paramClass": "StringParam",
+                            "allowsEmpty": true,
+                            "help": "Only with 'M population'. Name of the species to export. If empty, the first species of the population."
                         },
                         {
                             "name": "input_tomograms",

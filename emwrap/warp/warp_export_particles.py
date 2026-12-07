@@ -23,6 +23,7 @@ from emtools.metadata import StarFile, Table, RelionStar
 from emtools.jobs import Batch, Args
 
 from .warp import WarpBasePipeline
+from . import m_species
 
 
 WARP_TOMOGRAM_REQUIRED_COLUMNS = [
@@ -64,6 +65,7 @@ class WarpExportParticles(WarpBasePipeline):
         self._inputTomogramsStar = None
         self._exportedParticleLookup = {}
         self._tomoLookup = {}
+        self._speciesLogged = False
 
         if not self._register_output_only():
             self._export()
@@ -86,6 +88,9 @@ class WarpExportParticles(WarpBasePipeline):
 
         warpPath = self.project.join(firstRow.wrpTomostar)
         warpFolder = os.path.dirname(os.path.dirname(warpPath))
+        if self._populationInput():
+            # Tilt series as refined by M, not the ones of the reconstruction
+            warpFolder = self._populationSourceFolder(tomoTable)
 
         total_pts, total_tomograms = self._buildAllCoordinates(particlesTable, tomoTable)
         self.log(f"Exporting {Color.green(total_pts)} particles "
@@ -178,8 +183,77 @@ class WarpExportParticles(WarpBasePipeline):
             )
         return tomoTable
 
+    def _populationInput(self):
+        """ Population file given to export the particles of an M species
+        (with the poses and the tilt series refined by M), or ''. """
+        return str(self._args.get('input_population', '') or '').strip()
+
+    def _populationSpeciesParticles(self):
+        """ Project path of the particles file of the input species. """
+        population = self._populationInput()
+        if not self.project.exists(population):
+            raise Exception(f"Input population not found: {population}")
+        speciesFile = m_species.species_file(
+            self.project.join(population), self._args.get('input_species', ''))
+        ptsFile = m_species.particles_file(speciesFile)
+        if not os.path.exists(ptsFile):
+            raise Exception(f"Particles of the species not found: {ptsFile}")
+        return self.toProjectPath(ptsFile)
+
+    def _populationSourceFolder(self, tomoTable):
+        """ Warp folder of the population source that holds the input
+        tomograms: m/sources/<name>, with the tilt series refined by M. """
+        sourcesDir = os.path.join(
+            os.path.dirname(self.project.join(self._populationInput())), 'sources')
+        wanted = {os.path.basename(row.wrpTomostar) for row in tomoTable}
+        best, bestCount = None, 0
+        for name in sorted(os.listdir(sourcesDir) if os.path.isdir(sourcesDir) else []):
+            tmDir = os.path.join(sourcesDir, name, self.TM)
+            if os.path.isdir(tmDir):
+                count = len(wanted.intersection(os.listdir(tmDir)))
+                if count > bestCount:
+                    best, bestCount = name, count
+        if best is None:
+            raise Exception(
+                f"No source of the population {self._populationInput()} has "
+                f"the tilt series of {self._inputTomogramsStar}.")
+        self.log(f"Population source: {Color.green(best)} "
+                 f"({bestCount} of {len(wanted)} input tomograms)")
+        return os.path.join(sourcesDir, best)
+
+    def _readSpeciesParticlesTable(self, particlesStar):
+        """ Particles of the M species in the input tomograms, as a table
+        with rlnTomoName, rlnCoordinateX/Y/Z (pixels of the tomogram) and
+        the angles. M stores the positions in Angstroms from the corner of
+        the tomogram, the same origin as Warp's pixel coordinates. """
+        tomoTable = self._validateTomogramsStar(self._inputTomogramsStar)
+        tomoLookup = self._buildTomoLookup(tomoTable)
+        species = m_species.SpeciesParticles(self.project.join(particlesStar))
+        table = Table(['rlnTomoName'] + WARP_COORD_COLUMNS
+                      + ['rlnAngleRot', 'rlnAngleTilt', 'rlnAnglePsi'])
+        for _i, name, xyz, angles, _subset in species.rows():
+            tomoRow = tomoLookup.get(self._normalizeTomoName(name))
+            if tomoRow is None:
+                continue  # tilt series of another source of the population
+            ps = RelionStar.getTomoPixelSize(tomoRow)
+            table.addRowValues(
+                rlnTomoName=tomoRow.rlnTomoName,
+                rlnCoordinateX=xyz[0] / ps, rlnCoordinateY=xyz[1] / ps,
+                rlnCoordinateZ=xyz[2] / ps,
+                rlnAngleRot=angles[0], rlnAngleTilt=angles[1],
+                rlnAnglePsi=angles[2])
+        if not self._speciesLogged:
+            self._speciesLogged = True
+            self.log(f"Species particles in the input tomograms: "
+                     f"{Color.green(len(table))} of {len(species)} "
+                     f"({species.samples} temporal sample(s))")
+        return table
+
     def _resolveCoordinatesInput(self):
         """Resolve coordinates input to particles STAR and optional linked tomograms."""
+        if self._populationInput():
+            return self._populationSpeciesParticles(), None, None
+
         inCoords = self._args.get('input_coordinates', '')
         if not inCoords:
             raise Exception("Missing required parameter 'input_coordinates'.")
@@ -234,6 +308,8 @@ class WarpExportParticles(WarpBasePipeline):
         return tomoTable, particlesStar
 
     def _readParticlesTable(self, particlesStar):
+        if self._populationInput():
+            return self._readSpeciesParticlesTable(particlesStar)
         absPath = self.project.join(particlesStar)
         if not RelionStar.isTomoParticles(absPath):
             raise Exception(

@@ -1,0 +1,61 @@
+{
+  "name": "emw-warp-mtools_subset",
+  "help": "Keep only a selection of the particles of a species of an M population, for example the good classes of a RELION Class3D run on particles exported from that population (Warp Export Particles with 'M population').\n\nThe population is copied into this job and the particles that are not in the selection are removed from the particles file of the species. Poses, tilt series and maps stay as in the input population: the next M job continues from there and rebuilds the maps from the selected particles.\n\nParticles are matched by tilt series and position, so the selection must keep the coordinates of the export (classification without alignment).",
+  "sections": [
+    {
+      "label": "Subset species",
+      "params": [
+        {
+          "name": "subset_species.population",
+          "label": "Population file:",
+          "paramClass": "PathParam",
+          "pointerClass": "WarpPopulation",
+          "help": "Required. Path to the .population file of an M job."
+        },
+        {
+          "name": "subset_species.species",
+          "label": "Species:",
+          "paramClass": "StringParam",
+          "allowsEmpty": true,
+          "help": "Name of the species to filter. If empty, the first species of the population."
+        },
+        {
+          "name": "input_particles",
+          "label": "Selected particles:",
+          "paramClass": "PathParam",
+          "pointerClass": "TomoCoordinates",
+          "help": "Required. optimisation_set.star (or particles.star) with the particles to keep, exported from this population and selected in RELION."
+        },
+        {
+          "name": "input_tomograms",
+          "label": "Input tomograms:",
+          "paramClass": "PathParam",
+          "pointerClass": "Tomograms",
+          "allowsEmpty": true,
+          "help": "tomograms.star of the selected particles. Only needed if 'Selected particles' is a particles.star and not an optimisation set."
+        },
+        {
+          "name": "tolerance",
+          "label": "Tolerance (A):",
+          "default": 2,
+          "paramClass": "FloatParam",
+          "expert": true,
+          "help": "A selected particle is the particle of the species nearest to it in its tilt series, if closer than this."
+        }
+      ]
+    },
+    {
+      "label": "Compute",
+      "params": [
+        {
+          "name": "gpus",
+          "label": "No GPU",
+          "default": "0",
+          "paramClass": "StringParam",
+          "help": "Hidden parameter: this job does not use GPUs.",
+          "condition": "false"
+        }
+      ]
+    }
+  ]
+}
