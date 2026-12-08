@@ -1,6 +1,6 @@
 # **************************************************************************
 # *
-# * Authors:     Daniel Marchan Torres (daniel.marchan@stjude.org)
+# * Authors:      Daniel Marchan Torres (danielmarchan3@gmail.com)
 # *
 # * This program is free software; you can redistribute it and/or modify
 # * it under the terms of the GNU General Public License as published by
@@ -15,7 +15,8 @@
 # **************************************************************************
 
 """
-Read and filter the particles of a species of an M population.
+Read an M population: its sources (the Warp folders with the tilt series as
+refined by M) and the particles of its species.
 
 M keeps the particles of a species in ``<species>_particles.star``, next to
 the ``.species`` file: one row per particle with its position in Angstroms
@@ -27,8 +28,67 @@ change between M jobs.
 
 import os
 import re
+import xml.etree.ElementTree as ET
 
 from emtools.metadata import WarpPopulation
+
+
+# Folder of a Warp job with the tomostar files of its tilt series
+TOMOSTAR_FOLDER = 'warp_tomostar'
+
+
+def population_sources(populationFile):
+    """ {source name: Warp folder} of an M population: m/sources/<name>,
+    the folders with the tilt series as refined by M. """
+    sourcesDir = os.path.join(os.path.dirname(populationFile), 'sources')
+    sources = {}
+    if os.path.isdir(sourcesDir):
+        for name in sorted(os.listdir(sourcesDir)):
+            folder = os.path.join(sourcesDir, name)
+            if os.path.isdir(os.path.join(folder, TOMOSTAR_FOLDER)):
+                sources[name] = folder
+    return sources
+
+
+def source_tomo_names(sourceFolder):
+    """ Names of the tilt series (tomostar files) of a Warp folder. """
+    tmDir = os.path.join(sourceFolder, TOMOSTAR_FOLDER)
+    return {fn[:-len('.tomostar')] for fn in os.listdir(tmDir)
+            if fn.endswith('.tomostar')}
+
+
+def sources_with(sources, tomoNames):
+    """ {source name: number of the given tilt series it holds}, only for
+    the sources of ``population_sources`` that hold some. """
+    wanted = set(tomoNames)
+    counts = {name: len(wanted & source_tomo_names(folder))
+              for name, folder in sources.items()}
+    return {name: n for name, n in counts.items() if n}
+
+
+def choose_source(sources, tomoNames, sourceName=''):
+    """ Source of a population to work on: the one named ``sourceName`` or,
+    by default, the one with most of the tilt series ``tomoNames``.
+
+    Returns:
+        (name, folder, names of the given tilt series found in it)
+    """
+    if not sources:
+        raise Exception("The population has no sources with tilt series.")
+    wanted = set(tomoNames)
+    if sourceName:
+        if sourceName not in sources:
+            raise Exception(f"Source '{sourceName}' not found in the population, "
+                            f"sources: {', '.join(sources)}")
+        name = sourceName
+    else:
+        counts = sources_with(sources, wanted)
+        name = max(sources, key=lambda n: counts.get(n, 0))
+    found = wanted & source_tomo_names(sources[name])
+    if not found:
+        raise Exception(f"None of the input tilt series is in the source "
+                        f"'{name}' of the population.")
+    return name, sources[name], found
 
 
 def species_file(populationFile, species=''):
@@ -57,6 +117,36 @@ def species_file(populationFile, species=''):
 def particles_file(speciesFile):
     """ Path of the particles STAR file of a species. """
     return speciesFile.replace('.species', '_particles.star')
+
+
+def species_params(speciesFile):
+    """ The parameters of a .species file ({name: value}), for example
+    Name, DiameterAngstrom, Symmetry and PixelSize. """
+    root = ET.parse(speciesFile).getroot()
+    return {p.get('Name'): p.get('Value') for p in root.iter('Param')}
+
+
+def species_pixel_sizes(population):
+    """ Return {species name: pixel size} of a WarpPopulation. """
+    return {s['name']: float(population.getSpecies(s['name'])['PixelSize'])
+            for s in population.Species}
+
+
+def source_tilt_series(sourceFile):
+    """ Names of the tilt series (or frame series) listed in a .source
+    file, as M writes them (e.g. 'TS_45.tomostar'). """
+    root = ET.parse(sourceFile).getroot()
+    return {f.get('Name') for f in root.iter('File') if f.get('Name')}
+
+
+def population_tilt_series(population):
+    """ Return {tilt series name: [source names]} of a WarpPopulation. """
+    sources = {}
+    for source in population.Sources:
+        name = source['name']
+        for ts in source_tilt_series(population.getSource(name)):
+            sources.setdefault(ts, []).append(name)
+    return sources
 
 
 class SpeciesParticles:

@@ -157,5 +157,41 @@ class TestMSpecies(unittest.TestCase):
             self.assertEqual(f.read(), g.read())
 
 
+class TestExportedOptics(unittest.TestCase):
+    """ Spherical aberration of the tomograms of an export (refined by M). """
+
+    def test_particles_origin(self):
+        """ The population is only used with 'Particles from: M population'. """
+        from emwrap.warp.warp_export_particles import WarpExportParticles
+        pop = 'WarpMCore/job141/m/Nucleosome.population'
+
+        def population(**args):
+            job = WarpExportParticles.__new__(WarpExportParticles)
+            job._args = args
+            return job._populationInput()
+        self.assertEqual(population(particles_origin='1', input_population=pop), pop)
+        # A population left in the hidden field is not used
+        self.assertEqual(population(particles_origin='0', input_population=pop), '')
+        self.assertEqual(population(particles_origin='0'), '')
+        with self.assertRaises(Exception):
+            population(particles_origin='1')
+        # Jobs saved before the choice existed
+        self.assertEqual(population(input_population=pop), pop)
+        self.assertEqual(population(), '')
+
+    def test_cs_by_tomogram(self):
+        from collections import namedtuple
+        from emwrap.warp.warp_export_particles import particles_cs_by_tomogram
+        Optics = namedtuple('Optics', ['rlnOpticsGroup', 'rlnSphericalAberration'])
+        Particle = namedtuple('Particle', ['rlnTomoName', 'rlnOpticsGroup'])
+        optics = [Optics(1, 2.698), Optics(2, 2.671)]
+        particles = [Particle('TS_1', 1), Particle('TS_2', 2), Particle('TS_1', 1)]
+        self.assertEqual(particles_cs_by_tomogram(optics, particles),
+                         {'TS_1': 2.698, 'TS_2': 2.671})
+        self.assertEqual(particles_cs_by_tomogram(None, particles), {})
+        with self.assertRaises(Exception):
+            particles_cs_by_tomogram(optics, particles + [Particle('TS_1', 2)])
+
+
 if __name__ == '__main__':
     unittest.main()

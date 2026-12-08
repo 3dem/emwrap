@@ -1,13 +1,16 @@
 {
     "name": "emw-warp-export_particles",
     "label": "Warp - Export Particles",
-    "help": "Warp wrapper to export particle images (2D or 3D) from tilt-series for subtomogram averaging. It will run the following program:\n\n*REFERENCES*:\n[[https://warpem.github.io/warp/reference/warptools/api/tilt_series/?h=ts_export_particles#ts_export_particles][ts_export_particles]]",
+    "help": "Warp wrapper to export particle images (2D or 3D) from tilt-series for subtomogram averaging.\n\nThe particles come from one of two places (*Particles from*):\n- *Coordinates*: a picking job or a RELION particles set, as usual.\n- *M population*: a species of an M population. The particles are exported with the positions and angles refined by M, from the tilt series refined by M. Use it to continue in RELION after M, for example to classify (without alignment) and then select the particles in the population with Warp M Subset Species.\n\nIt will run the following program:\n\n*REFERENCES*:\n[[https://warpem.github.io/warp/reference/warptools/api/tilt_series/?h=ts_export_particles#ts_export_particles][ts_export_particles]]",
     "wizards": [
         {
             "id": "export_box",
             "label": "Box and pixel size wizard",
             "adaptor": "emwrap.warp.wizards.WarpExportParticlesAdaptor",
-            "params": ["ts_export_particles.output_angpix", "ts_export_particles.box"]
+            "params": [
+                "ts_export_particles.output_angpix",
+                "ts_export_particles.box"
+            ]
         }
     ],
     "sections": [
@@ -19,34 +22,48 @@
                     "paramClass": "Group",
                     "params": [
                         {
+                            "name": "particles_origin",
+                            "label": "Particles from:",
+                            "paramClass": "EnumParam",
+                            "choices": {
+                                "0": "Coordinates",
+                                "1": "M population"
+                            },
+                            "default": "0",
+                            "help": "Where the particles to export come from.\n\n*Coordinates*: the coordinates of a picking job or a RELION particles set (optimisation_set.star or particles.star).\n\n*M population*: a species of an M population, with the positions, angles and tilt series refined by M."
+                        },
+                        {
                             "name": "input_coordinates",
                             "label": "Input coordinates:",
                             "pattern": "",
-                            "help": "Input coordinates from optimisation_set.star or particles.star. REQUIRED unless 'M population' is given.",
+                            "help": "Required. Input coordinates from optimisation_set.star or particles.star.",
                             "paramClass": "PathParam",
                             "pointerClass": "TomoCoordinates",
-                            "allowsEmpty": true
+                            "allowsEmpty": true,
+                            "condition": "particles_origin == 0"
                         },
                         {
                             "name": "input_population",
-                            "label": "M population (optional):",
+                            "label": "M population:",
                             "paramClass": "PathParam",
                             "pointerClass": "WarpPopulation",
                             "allowsEmpty": true,
-                            "help": "Population file of an M job (for example WarpMCore/job141/m/Nucleosome.population). When given, the particles of the species are exported instead of the input coordinates, with the positions and angles refined by M and with the tilt series refined by M (the source of the population that holds the input tomograms). Use it to classify in RELION after M: export, run Class3D without alignment and select the particles in the population with the 'Warp M subset species' job. One export job per source of the population: the input tomograms choose the source."
+                            "help": "Required. The population with the particles to export: the .population file of an M job (for example WarpMCore/job141/m/Nucleosome.population).\n\nA population with several sources (datasets) needs one export job per source: the input tomograms choose the source. Join the exports with a merge job.",
+                            "condition": "particles_origin == 1"
                         },
                         {
                             "name": "input_species",
-                            "label": "Species:",
+                            "label": "Species (if several):",
                             "paramClass": "StringParam",
                             "allowsEmpty": true,
-                            "help": "Only with 'M population'. Name of the species to export. If empty, the first species of the population."
+                            "help": "Only needed if the population has several species: the name of the one to export. Leave it empty otherwise.",
+                            "condition": "particles_origin == 1"
                         },
                         {
                             "name": "input_tomograms",
                             "label": "Input tomograms:",
                             "pattern": "",
-                            "help": "REQUIRED. tomograms.star from a Warp CTF/reconstruction job (emw-warp-ctfrec).",
+                            "help": "REQUIRED. tomograms.star from a Warp CTF/reconstruction job (emw-warp-ctfrec). With an M population, the tomograms of one of its sources: only the particles in these tomograms are exported.",
                             "paramClass": "PathParam",
                             "pointerClass": "Tomograms"
                         },
@@ -84,8 +101,11 @@
                             "name": "ts_export_type",
                             "label": "Export type: ",
                             "paramClass": "EnumParam",
-                            "choices": ["2d", "3d"],
-                            "display": "combo", 
+                            "choices": [
+                                "2d",
+                                "3d"
+                            ],
+                            "display": "combo",
                             "help": "--2d Output particles as 2d image series centered on the particle (particle series)\n--3d Output particles as 3d images (subtomograms)"
                         }
                     ]
