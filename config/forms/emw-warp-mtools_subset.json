@@ -1,46 +1,38 @@
 {
   "name": "emw-warp-mtools_subset",
-  "help": "Keep only a selection of the particles of a species of an M population, for example the good classes of a RELION Class3D run on particles exported from that population (Warp Export Particles with 'M population').\n\nThe population is copied into this job and the particles that are not in the selection are removed from the particles file of the species. Poses, tilt series and maps stay as in the input population: the next M job continues from there and rebuilds the maps from the selected particles.\n\nParticles are matched by tilt series and position, so the selection must keep the coordinates of the export (classification without alignment).",
+  "help": "Removes particles from a species of an M population, keeping only the ones you selected.\n\n*When to use it*: after classifying in RELION the particles of an M population, to continue in M with the good classes only.\n\n*The steps*:\n1. Warp Particles Export, with 'Particles from: M population'.\n2. RELION 3D classification *without alignment*, and selection of the good classes.\n3. This job, with the population and the selected particles.\n4. Warp MCore Refine on the population of this job.\n\n*What you get*: a copy of the population where the species has only the selected particles. Their poses and the tilt series are untouched, so M continues from where it was; the next M job rebuilds the maps. The input job is not modified.\n\n*Keep in mind*: the particles are recognised by their position, so the classification must not move them (no alignment). The job stops if more than 1% of the selected particles are not found.",
   "sections": [
     {
       "label": "Subset species",
       "params": [
         {
           "name": "subset_species.population",
-          "label": "Population file:",
+          "label": "Population:",
           "paramClass": "PathParam",
           "pointerClass": "WarpPopulation",
-          "help": "Required. Path to the .population file of an M job."
+          "help": "Required. The population with the species to subset: the .population file of an M job. It is copied into this job."
         },
         {
           "name": "subset_species.species",
-          "label": "Species:",
+          "label": "Species (if several):",
           "paramClass": "StringParam",
           "allowsEmpty": true,
-          "help": "Name of the species to filter. If empty, the first species of the population."
+          "help": "Only needed if the population has several species: the name of the one the selected particles belong to. Leave it empty otherwise. The other species are not changed."
         },
         {
           "name": "input_particles",
-          "label": "Selected particles:",
+          "label": "Particles to keep:",
           "paramClass": "PathParam",
           "pointerClass": "TomoCoordinates",
-          "help": "Required. optimisation_set.star (or particles.star) with the particles to keep, exported from this population and selected in RELION."
+          "help": "Required. The selected particles: the optimisation_set.star of the RELION selection (particles exported from this population and classified without alignment)."
         },
         {
           "name": "input_tomograms",
-          "label": "Input tomograms:",
+          "label": "Tomograms (optional):",
           "paramClass": "PathParam",
           "pointerClass": "Tomograms",
           "allowsEmpty": true,
-          "help": "tomograms.star of the selected particles. Only needed if 'Selected particles' is a particles.star and not an optimisation set."
-        },
-        {
-          "name": "tolerance",
-          "label": "Tolerance (A):",
-          "default": 2,
-          "paramClass": "FloatParam",
-          "expert": true,
-          "help": "A selected particle is the particle of the species nearest to it in its tilt series, if closer than this."
+          "help": "Leave it empty when 'Particles to keep' is an optimisation set (usual case).\n\nOnly needed if it is a particles.star: the tomograms.star of those particles, to locate them in the population."
         }
       ]
     },

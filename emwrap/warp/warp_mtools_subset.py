@@ -1,6 +1,6 @@
 # **************************************************************************
 # *
-# * Authors:     Daniel Marchan Torres (daniel.marchan@stjude.org)
+# * Authors:      Daniel Marchan Torres (danielmarchan3@gmail.com)
 # *
 # * This program is free software; you can redistribute it and/or modify
 # * it under the terms of the GNU General Public License as published by
@@ -46,6 +46,11 @@ class WarpMtoolsSubset(WarpBasePopulationPipeline):
     # M skips the tilt series with fewer particles than this
     # (MinParticlesPerItem of the refinement options)
     MIN_PARTICLES_PER_SERIES = 10
+
+    # A selected particle is the particle of the species nearest to it in its
+    # tilt series, if closer than this (in A). The positions of an export of
+    # the population are the same up to rounding.
+    TOLERANCE = 2.0
 
     def _selection(self):
         """ [(tilt series name, (x, y, z) in Angstroms from the corner)] of
@@ -113,7 +118,8 @@ class WarpMtoolsSubset(WarpBasePopulationPipeline):
                  f"{Color.green(len(species))} particles")
 
         selected = self._selection()
-        tolerance = float(self._args.get('tolerance', 2.0) or 2.0)
+        # Not in the form: an advanced override of TOLERANCE
+        tolerance = float(self._args.get('tolerance') or self.TOLERANCE)
         keep, unmatched = m_species.match_particles(species, selected, tolerance)
         self.log(f"Selected particles: {len(selected)}, found in the species: "
                  f"{Color.green(len(keep))}, not found: {unmatched}")
