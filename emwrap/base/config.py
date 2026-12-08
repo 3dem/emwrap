@@ -167,6 +167,11 @@ class ProcessingConfig:
             "label": "Warp M Create Population",
             "output": "WarpMCreatePopulation"
         },
+        "emw-warp-mtools_add_species": {
+            "launcher": "emwrap.warp.warp_mtools_add_species",
+            "label": "Warp M Add Species",
+            "output": "WarpMAddSpecies"
+        },
         "emw-warp-mcore": {
             "launcher": "emwrap.warp.warp_mcore",
             "label": "Warp MCore Refine",

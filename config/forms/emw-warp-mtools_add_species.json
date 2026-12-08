@@ -1,0 +1,166 @@
+{
+    "name": "emw-warp-mtools_add_species",
+    "help": "Adds a second (or third...) species to an M population, so that M refines them together.\n\n*When to use it*: you already have a population with one species (Warp M Create Population, or an M refinement) and want another particle in the same population.\n\n*What you give*:\n1. The population to add the species to.\n2. The new species, from one of two places:\n   - *RELION refinement*: its particles (_data.star), a mask, a name and a diameter.\n   - *Species refined by M*: the population where M refined it. Nothing else is needed.\n\n*What you get*: a copy of the population with the new species in it, ready for Warp MCore Refine. The input job is not modified.\n\n*Keep in mind*:\n- Only the particles in tilt series that the population already has are used. The others are left out; the job log says how many.\n- All the species of a population have the same pixel size: the new one is resampled to it.\n\n*REFERENCES*:\n[[https://warpem.github.io/warp/reference/mtools/api/mtools/?h=mtools][MTools API]]",
+    "wizards": [
+        {
+            "id": "mask",
+            "label": "Mask wizard",
+            "adaptor": "emwrap.warp.wizards.WarpCreateSpeciesMaskAdaptor",
+            "params": [
+                "create_species.mask"
+            ]
+        }
+    ],
+    "sections": [
+        {
+            "label": "Add species",
+            "params": [
+                {
+                    "label": "Existing population",
+                    "paramClass": "Group",
+                    "params": [
+                        {
+                            "name": "input_population",
+                            "label": "Add to population:",
+                            "paramClass": "PathParam",
+                            "pointerClass": "WarpPopulation",
+                            "help": "Required. The population that receives the new species: the .population file of a previous job (Warp M Create Population, Warp M Add Species or an M refinement).\n\nIt is copied into this job and the species is added to the copy."
+                        }
+                    ]
+                },
+                {
+                    "label": "New species",
+                    "paramClass": "Group",
+                    "params": [
+                        {
+                            "name": "species_origin",
+                            "label": "New species from:",
+                            "paramClass": "EnumParam",
+                            "choices": {
+                                "0": "RELION refinement",
+                                "1": "Species refined by M"
+                            },
+                            "default": "0",
+                            "help": "Where the new species comes from.\n\n*RELION refinement*: particles of a RELION refinement, with its half maps, and a mask (as in Warp M Create Population).\n\n*Species refined by M*: a species of another population, taken as M left it (particles with the poses and half-sets of M, half maps and mask). Use it to refine together two species that were refined separately."
+                        },
+                        {
+                            "name": "create_species.particles_relion",
+                            "label": "RELION particles:",
+                            "paramClass": "PathParam",
+                            "pointerClass": "TomoParticles",
+                            "help": "Required. Particles of the new species: the _data.star of a RELION refinement (for example Refine3D/job121/run_data.star). Its half maps are found next to it.",
+                            "condition": "species_origin == 0",
+                            "allowsEmpty": true
+                        },
+                        {
+                            "name": "input_species_population",
+                            "label": "Species population:",
+                            "paramClass": "PathParam",
+                            "pointerClass": "WarpPopulation",
+                            "allowsEmpty": true,
+                            "condition": "species_origin == 1",
+                            "help": "Required. The population where M refined the species to add: the .population file of that M job.\n\nThe species keeps its name, diameter, symmetry and mask."
+                        },
+                        {
+                            "name": "input_species",
+                            "label": "Species to take:",
+                            "paramClass": "StringParam",
+                            "allowsEmpty": true,
+                            "condition": "species_origin == 1",
+                            "help": "Only needed if 'Species population' has several species: the name of the one to add. Leave it empty otherwise."
+                        },
+                        {
+                            "name": "change_species",
+                            "label": "Change name/diameter/mask?",
+                            "paramClass": "BooleanParam",
+                            "default": false,
+                            "condition": "species_origin == 1",
+                            "help": "*No* (usual case): the species keeps the name, the diameter and the mask it has in its population.\n\n*Yes*: shows the three fields; fill only the ones to change. A new name is needed when the population already has a species with the same name."
+                        },
+                        {
+                            "name": "create_species.name",
+                            "label": "New species name:",
+                            "paramClass": "StringParam",
+                            "help": "Name of the new species. It must be different from the names of the species already in the population.",
+                            "allowsEmpty": true,
+                            "condition": "species_origin == 0 || change_species"
+                        },
+                        {
+                            "name": "create_species.diameter",
+                            "label": "Diameter (\u00c5):",
+                            "paramClass": "IntParam",
+                            "help": "Diameter of the molecule in Angstrom. M uses a box of twice the diameter.",
+                            "allowsEmpty": true,
+                            "condition": "species_origin == 0 || change_species"
+                        },
+                        {
+                            "name": "create_species.mask",
+                            "label": "Mask:",
+                            "paramClass": "PathParam",
+                            "pointerClass": "VolumeMask",
+                            "help": "Tight binary mask of the new species. M expands and smooths it according to the resolution.",
+                            "allowsEmpty": true,
+                            "condition": "species_origin == 0 || change_species"
+                        },
+                        {
+                            "name": "create_species.sym",
+                            "label": "Symmetry:",
+                            "default": "C1",
+                            "paramClass": "StringParam",
+                            "help": "Point symmetry (-s, --sym). E.g. C1, D7, O. Default: C1.",
+                            "condition": "species_origin == 0"
+                        },
+                        {
+                            "name": "create_species.lowpass",
+                            "label": "Low-pass filter (\u00c5):",
+                            "allowsEmpty": true,
+                            "paramClass": "FloatParam",
+                            "help": "Optional (--lowpass). Low-pass filter in Angstrom, applied to both half-maps.",
+                            "condition": "species_origin == 0"
+                        },
+                        {
+                            "name": "create_species.angpix_resample",
+                            "label": "Pixel size (\u00c5/px):",
+                            "allowsEmpty": true,
+                            "paramClass": "FloatParam",
+                            "help": "Leave it empty (usual case): the new species is resampled to the pixel size of the species already in the population, also when its maps have another pixel size.\n\nAll the species of a population must have the same pixel size (M rebuilds a species at the wrong scale otherwise), so the job fails if a different value is given here."
+                        }
+                    ]
+                },
+                {
+                    "name": "extra_create_species",
+                    "label": "Extra arguments:",
+                    "paramClass": "StringParam",
+                    "help": "Optional. Extra arguments passed to MTools create_species."
+                }
+            ]
+        },
+        {
+            "label": "Compute",
+            "params": [
+                {
+                    "name": "gpus",
+                    "label": "Fixed one GPU",
+                    "default": "1",
+                    "paramClass": "StringParam",
+                    "help": "Hidden parameter to force the use of a single GPU.",
+                    "condition": "false"
+                },
+                {
+                    "label": "Launchers",
+                    "paramClass": "Group",
+                    "help": "Launchers to use for the different programs",
+                    "collapsed": true,
+                    "params": [
+                        {
+                            "name": "launcher_warp",
+                            "label": "WARP",
+                            "paramClass": "StringParam",
+                            "help": "Launcher to use for Warp (MTools). Leave empty to use EMWRAP_CONFIG default (WARP)."
+                        }
+                    ]
+                }
+            ]
+        }
+    ]
+}

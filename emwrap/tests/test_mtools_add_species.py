@@ -1,7 +1,7 @@
 """
-Adding a species to an existing population with emw-warp-mtools_create
-('input_population'): which particles are used, and the checks done before
-MTools create_species runs.
+Adding a species to an existing population with emw-warp-mtools_add_species:
+which particles are used, the defaults taken from a species refined by M and
+the checks done before MTools create_species runs.
 
     python -m unittest emwrap.tests.test_mtools_add_species
 
@@ -15,7 +15,10 @@ import unittest
 
 from emtools.metadata import Table, WarpPopulation
 
+from emwrap.base import ProcessingConfig
+from emwrap.warp import m_species
 from emwrap.warp.warp_mtools_create import WarpMtoolsCreate
+from emwrap.warp.warp_mtools_add_species import WarpMtoolsAddSpecies
 
 
 POPULATION = '''<?xml version="1.0" encoding="utf-8"?>
@@ -58,8 +61,8 @@ class TestMtoolsAddSpecies(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.root, ignore_errors=True)
 
-    def _job(self, **args):
-        job = WarpMtoolsCreate.__new__(WarpMtoolsCreate)
+    def _job(self, cls=WarpMtoolsAddSpecies, **args):
+        job = cls.__new__(cls)
         job._args = args
         return job
 
@@ -83,8 +86,6 @@ class TestMtoolsAddSpecies(unittest.TestCase):
         return WarpPopulation(pop_file)
 
     def test_input_population(self):
-        self.assertIsNone(self._job()._inputPopulation())
-        self.assertIsNone(self._job(input_population='  ')._inputPopulation())
         job = self._job(input_population='WarpMCore/job729/m/Ribo.population',
                         **{'create_population.name': 'Other',
                            'create_species.name': 'Nucleosome'})
@@ -94,51 +95,127 @@ class TestMtoolsAddSpecies(unittest.TestCase):
         self.assertEqual(job._populationName(), 'Ribo')
         self.assertEqual(job._warpParticlesStarPath(),
                          'm/warp_particles_Nucleosome.star')
-        for bad in ('WarpMCore/job729', 'WarpMCore/job729/Ribo.population',
+        self.assertEqual(job._get_sources(), [])
+        self.assertTrue(job._changeSpecies())
+        for bad in ('', '  ', 'WarpMCore/job729',
+                    'WarpMCore/job729/Ribo.population',
                     'WarpMCore/job729/m/Ribo.species'):
             with self.assertRaises(Exception):
                 self._job(input_population=bad)._inputPopulation()
 
-    def test_new_population_unchanged(self):
-        job = self._job(**{'create_population.name': 'Ribo',
-                           'create_species.name': 'Ribo'})
+    def test_create_population_unchanged(self):
+        job = self._job(WarpMtoolsCreate, **{'create_population.name': 'Ribo',
+                                             'create_species.name': 'Ribo'})
+        job._checkArgs()
         self.assertEqual(job._populationName(), 'Ribo')
         self.assertEqual(job._warpParticlesStarPath(), 'm/warp_particles.star')
         with self.assertRaises(Exception):
             job._get_sources()
         self.assertEqual(job._get_sources(required=False), [])
+        # The create job does not add species any more
+        for key in ('input_population', 'input_species_population'):
+            job = self._job(WarpMtoolsCreate,
+                            **{key: 'WarpMCore/job729/m/Ribo.population'})
+            with self.assertRaises(Exception) as ctx:
+                job._checkArgs()
+            self.assertIn('emw-warp-mtools_add_species', str(ctx.exception))
+
+    def test_species_origin(self):
+        self.assertFalse(self._job()._fromM())
+        self.assertFalse(self._job(species_origin='0')._fromM())
+        self.assertTrue(self._job(species_origin='1')._fromM())
+        self.assertTrue(self._job(species_origin=1)._fromM())
+        # From Relion, the population of a species is not looked at
+        job = self._job(species_origin='0', input_species_population='x')
+        self.assertIsNone(job._inputSpecies())
+        self.assertEqual(job._speciesName(), '')
+
+    def test_species_defaults_from_m(self):
+        """ Name of a species taken from M when none is given. """
+        speciesFile = os.path.join(self.m, 'species', 'Ribo_edfb7256',
+                                   'Ribo.species')
+        with open(speciesFile, 'w') as f:
+            f.write('<Species>\n'
+                    '<Param Name="Name" Value="Ribo" />\n'
+                    '<Param Name="DiameterAngstrom" Value="340" />\n'
+                    '<Param Name="Symmetry" Value="C1" />\n'
+                    '<Param Name="PixelSize" Value="1.273" />\n</Species>\n')
+        params = m_species.species_params(speciesFile)
+        self.assertEqual(params['DiameterAngstrom'], '340')
+        job = self._job(species_origin='1')
+        job._inputSpeciesParams = lambda: params
+        self.assertEqual(job._speciesName(), 'Ribo')
+        self.assertEqual(job._warpParticlesStarPath(),
+                         'm/warp_particles_Ribo.star')
+        # A name left in the hidden field is only used with 'change_species'
+        job._args['create_species.name'] = 'Ribo80S'
+        self.assertEqual(job._speciesName(), 'Ribo')
+        job._args['change_species'] = 'Yes'
+        self.assertEqual(job._speciesName(), 'Ribo80S')
+
+    def test_new_sources(self):
+        """ The sources table is only used with 'add_sources'. """
+        rows = [{'name': 'NNP', 'warp_folder': 'WarpExportParticles/job073'}]
+        self.assertEqual(self._job(sources=rows)._get_sources(), [])
+        self.assertEqual(
+            self._job(sources=rows, add_sources=True)._get_sources(), rows)
+
+    def test_job_configured(self):
+        """ The job, its launcher and its form are registered. """
+        conf = ProcessingConfig.get_job_conf(WarpMtoolsAddSpecies.name)
+        self.assertEqual(conf['launcher'], WarpMtoolsAddSpecies.__module__)
+        form = ProcessingConfig.get_job_form(WarpMtoolsAddSpecies.name)
+        self.assertEqual(form['name'], WarpMtoolsAddSpecies.name)
+
+        def names(params):
+            for p in params:
+                if p.get('paramClass') == 'TableParam' or 'params' not in p:
+                    self.assertIn('paramClass', p, p.get('name'))
+                    yield p['name']
+                else:
+                    yield from names(p['params'])
+        params = [n for s in form['sections'] for n in names(s['params'])]
+        for name in ('input_population', 'species_origin',
+                     'input_species_population', 'input_species',
+                     'change_species', 'create_species.angpix_resample',
+                     'create_species.particles_relion'):
+            self.assertIn(name, params)
+        # ... and the create form does not have them
+        form = ProcessingConfig.get_job_form(WarpMtoolsCreate.name)
+        params = [n for s in form['sections'] for n in names(s['params'])]
+        self.assertNotIn('input_population', params)
 
     def test_population_tilt_series(self):
         pop = self._population({'BrnoA': ['TS_1.tomostar', 'TS_2.tomostar'],
                                 'NNP': ['TS_3.tomostar']})
-        ts = WarpMtoolsCreate._populationTiltSeries(pop)
+        ts = m_species.population_tilt_series(pop)
         self.assertEqual(ts, {'TS_1.tomostar': ['BrnoA'],
                               'TS_2.tomostar': ['BrnoA'],
                               'TS_3.tomostar': ['NNP']})
-        WarpMtoolsCreate._checkAmbiguousTiltSeries(ts, set(ts))
+        WarpMtoolsAddSpecies._checkAmbiguousTiltSeries(ts, set(ts))
 
     def test_tilt_series_in_two_sources(self):
         pop = self._population({'Ribo': ['TS_1.tomostar', 'TS_2.tomostar'],
                                 'Nuc': ['TS_2.tomostar', 'TS_3.tomostar']})
-        ts = WarpMtoolsCreate._populationTiltSeries(pop)
+        ts = m_species.population_tilt_series(pop)
         self.assertEqual(ts['TS_2.tomostar'], ['Ribo', 'Nuc'])
         # Only a problem when the new species has particles in it
-        WarpMtoolsCreate._checkAmbiguousTiltSeries(
+        WarpMtoolsAddSpecies._checkAmbiguousTiltSeries(
             ts, {'TS_1.tomostar', 'TS_3.tomostar'})
         with self.assertRaises(Exception) as ctx:
-            WarpMtoolsCreate._checkAmbiguousTiltSeries(
+            WarpMtoolsAddSpecies._checkAmbiguousTiltSeries(
                 ts, {'TS_1.tomostar', 'TS_2.tomostar'})
         self.assertIn('TS_2.tomostar', str(ctx.exception))
 
     def test_species_pixel_size(self):
         sizes = {'Ribo': 1.273}
         # Same pixel size, and a species is not compared with itself
-        WarpMtoolsCreate._checkSpeciesPixelSize(sizes, 'Nucleosome', 1.273)
-        WarpMtoolsCreate._checkSpeciesPixelSize(sizes, 'Nucleosome', 1.2734)
-        WarpMtoolsCreate._checkSpeciesPixelSize(
+        WarpMtoolsAddSpecies._checkSpeciesPixelSize(sizes, 'Nucleosome', 1.273)
+        WarpMtoolsAddSpecies._checkSpeciesPixelSize(sizes, 'Nucleosome', 1.2734)
+        WarpMtoolsAddSpecies._checkSpeciesPixelSize(
             {'Ribo': 1.273, 'Nucleosome': 1.273}, 'Nucleosome', 1.273)
         with self.assertRaises(Exception) as ctx:
-            WarpMtoolsCreate._checkSpeciesPixelSize(sizes, 'Nucleosome', 1.91)
+            WarpMtoolsAddSpecies._checkSpeciesPixelSize(sizes, 'Nucleosome', 1.91)
         self.assertIn('1.273', str(ctx.exception))
 
     def test_filter_particles(self):
@@ -147,7 +224,7 @@ class TestMtoolsAddSpecies(unittest.TestCase):
                         ('TS_2.tomostar', 3.0), ('TS_9.tomostar', 4.0),
                         ('TS_8.tomostar', 5.0)):
             particles.addRowValues(name, x)
-        out, missing = WarpMtoolsCreate._filterParticlesBySources(
+        out, missing = WarpMtoolsAddSpecies._filterParticlesBySources(
             particles, {'TS_1.tomostar', 'TS_2.tomostar', 'TS_3.tomostar'})
         self.assertEqual([r.rlnCoordinateX for r in out], [1.0, 3.0])
         self.assertEqual(dict(missing), {'TS_9.tomostar': 2, 'TS_8.tomostar': 1})
@@ -157,7 +234,7 @@ class TestMtoolsAddSpecies(unittest.TestCase):
     def test_filter_all_kept(self):
         particles = Table(['rlnTomoName', 'rlnCoordinateX'])
         particles.addRowValues('TS_1.tomostar', 1.0)
-        out, missing = WarpMtoolsCreate._filterParticlesBySources(
+        out, missing = WarpMtoolsAddSpecies._filterParticlesBySources(
             particles, {'TS_1.tomostar'})
         self.assertEqual(out.size(), 1)
         self.assertFalse(missing)
