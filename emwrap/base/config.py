@@ -130,6 +130,11 @@ class ProcessingConfig:
             "label": "Warp CTF and Reconstruction",
             "output": "WarpCtfRec"
         },
+        "emw-warp-reconstruct": {
+            "launcher": "emwrap.warp.warp_reconstruct",
+            "label": "Warp Reconstruction only",
+            "output": "WarpReconstruct"
+        },
         "emw-warp-otf": {
             "launcher": "emwrap.warp.warp_otf",
             "label": "Warp OTF Preprocessing",
