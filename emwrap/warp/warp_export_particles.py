@@ -48,10 +48,15 @@ RELION5_CENTERED_COORD_COLUMNS = [
     'rlnCenteredCoordinateZAngst',
 ]
 
+# RELION set as Warp writes it (particles, tilt series and their optimisation
+# set), kept next to ours: its tilt series carry the alignment and the CTF
+# used for the export (the ones refined by M, if the export is from M).
+# Its tomograms star names dummy_tiltseries.mrc, which is kept for RELION.
+WARP_SET_PREFIX = 'warp_'
+
 UNUSED_WARP_OUTPUTS = [
     'tomograms.star',
     'particles_tomograms.star',
-    'dummy_tiltseries.mrc',
     'dummy_tiltseries.mrcs',
 ]
 
@@ -167,6 +172,8 @@ class WarpExportParticles(WarpBasePipeline):
                     "WARNING: particles.star has an empty particles table; "
                     "skipping post-processing. Check input coordinates and Warp export logs."
                 )
+
+        self._writeWarpRelionSet()
 
         self._removeUnusedWarpOutputs()
         self._writeFilteredTomogramsStar()
@@ -716,6 +723,50 @@ class WarpExportParticles(WarpBasePipeline):
         # Let's make a backup of the original particles.star file
         shutil.copy(ptsFn, ptsFn.replace('.star', '_original.star'))
         shutil.move(starFnOut, ptsFn)
+
+    def _writeWarpRelionSet(self):
+        """ Keep the RELION set written by Warp as warp_particles.star,
+        warp_tomograms.star and warp_optimisation_set.star, only with the
+        paths made relative to the project. Unlike our tomograms.star (copied
+        from the input tomograms), the tilt series of this set are described
+        with the alignment and CTF that Warp used to extract the particles.
+        Its coordinates and defocus refer to the volume defined in
+        warp_tomograms.star, so the three files must be used together.
+        """
+        warpTomoFn = self.join('particles_tomograms.star')
+        warpPtsFn = self.join('particles_original.star')
+        if not (os.path.exists(warpTomoFn) and os.path.exists(warpPtsFn)):
+            return
+
+        def _out(name):
+            return self.join(f'{WARP_SET_PREFIX}{name}.star')
+
+        def _rewrite(fnIn, fnOut, pathLabels):
+            with StarFile(fnIn) as sf, StarFile(fnOut, 'w') as sfOut:
+                sfOut.writeTimeStamp()
+                for tn in sf.getTableNames():
+                    table = sf.getTable(tn, guessType=False)
+                    labels = [c for c in pathLabels
+                              if c in table.getColumnNames()]
+                    newTable = Table(table.getColumnNames())
+                    for row in table:
+                        rowDict = row._asdict()
+                        for label in labels:
+                            rowDict[label] = self.join(rowDict[label])
+                        newTable.addRowValues(**rowDict)
+                    sfOut.writeTable(tn, newTable, computeFormat='right',
+                                     singleRow=(tn == 'general'))
+
+        _rewrite(warpPtsFn, _out('particles'), ['rlnImageName', 'rlnCtfImage'])
+        _rewrite(warpTomoFn, _out('tomograms'), ['rlnTomoTiltSeriesName'])
+
+        values = {'rlnTomoParticlesFile': _out('particles'),
+                  'rlnTomoTomogramsFile': _out('tomograms')}
+        with StarFile(_out('optimisation_set'), 'w') as sfOut:
+            sfOut.writeTable('optimisation_set', Table.fromDict(values),
+                             timeStamp=True)
+        self.log(f"RELION set as written by Warp: "
+                 f"{Color.bold(_out('optimisation_set'))}")
 
     def _removeUnusedWarpOutputs(self):
         """Remove Warp outputs that are not needed downstream."""

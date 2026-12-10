@@ -193,5 +193,59 @@ class TestExportedOptics(unittest.TestCase):
             particles_cs_by_tomogram(optics, particles + [Particle('TS_1', 2)])
 
 
+class TestWarpRelionSet(unittest.TestCase):
+    """ The RELION set written by Warp is kept with project paths. """
+
+    def test_write(self):
+        from emtools.metadata import StarFile
+        from emwrap.warp.warp_export_particles import WarpExportParticles
+        cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as project:
+            os.chdir(project)
+            try:
+                path = 'WarpExportParticles/job001'
+                os.makedirs(path)
+                with open(f'{path}/particles_original.star', 'w') as f:
+                    f.write("data_general\n\n_rlnTomoSubTomosAre2DStacks 1\n\n"
+                            "data_particles\n\nloop_\n_rlnTomoName #1\n"
+                            "_rlnCoordinateX #2\n_rlnImageName #3\n"
+                            "TS_1.tomostar 10.5 Particles/TS_1/p1.mrcs\n")
+                with open(f'{path}/particles_tomograms.star', 'w') as f:
+                    f.write("data_global\n\nloop_\n_rlnTomoName #1\n"
+                            "_rlnTomoTiltSeriesName #2\n"
+                            "TS_1.tomostar dummy_tiltseries.mrc\n\n"
+                            "data_TS_1.tomostar\n\nloop_\n_rlnDefocusU #1\n"
+                            "25000.0\n24000.0\n")
+                job = WarpExportParticles.__new__(WarpExportParticles)
+                job.join = lambda *p: os.path.join(path, *p)
+                job.log = lambda *a, **k: None
+                job._writeWarpRelionSet()
+
+                def rows(fn, table):
+                    return list(StarFile.getTableFromFile(table, f'{path}/{fn}'))
+                ios = rows('warp_optimisation_set.star', 'optimisation_set')[0]
+                self.assertEqual(ios.rlnTomoParticlesFile,
+                                 f'{path}/warp_particles.star')
+                self.assertEqual(ios.rlnTomoTomogramsFile,
+                                 f'{path}/warp_tomograms.star')
+                # Names and coordinates as Warp wrote them, paths in the project
+                p = rows('warp_particles.star', 'particles')[0]
+                self.assertEqual(p.rlnTomoName, 'TS_1.tomostar')
+                self.assertEqual(float(p.rlnCoordinateX), 10.5)
+                self.assertEqual(p.rlnImageName, f'{path}/Particles/TS_1/p1.mrcs')
+                t = rows('warp_tomograms.star', 'global')[0]
+                self.assertEqual(t.rlnTomoTiltSeriesName,
+                                 f'{path}/dummy_tiltseries.mrc')
+                self.assertEqual(len(rows('warp_tomograms.star', 'TS_1.tomostar')), 2)
+
+                # Nothing is written without the files of Warp
+                os.remove(f'{path}/particles_tomograms.star')
+                os.remove(f'{path}/warp_tomograms.star')
+                job._writeWarpRelionSet()
+                self.assertFalse(os.path.exists(f'{path}/warp_tomograms.star'))
+            finally:
+                os.chdir(cwd)
+
+
 if __name__ == '__main__':
     unittest.main()
