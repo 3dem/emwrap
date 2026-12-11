@@ -36,6 +36,9 @@ The wizards so far:
   draws, the job computes the masks (in parallel). `MaskSegWizard`: the
   same for the training masks of `emw-maskseg` (only the drawn and the
   accepted masks are used).
+- `ManualPickWizard`: particles picked by hand on the tomograms of a set
+  (a position, a label and a confident flag per pick), used by
+  `emw-manual-pick`; the wizard only picks, the job writes the set.
 
 ## Architecture
 
@@ -433,11 +436,51 @@ them) and emflow displays them.
   when the job trains and draws its masks. The job draws the masks with the same code as `emw-mask-draw`
   (`mask_draw.MaskDrawer`). In `MaskDrawWizard` itself `accept` is an error.
 
+## Example: ManualPickWizard
+
+- **Job** (`emwrap/base/manual_pick.py`, `emw-manual-pick`): input tomograms
+  (Tomograms; or TomoCoordinates / TomoParticles: their tomograms and,
+  while the picks table is empty, their particles as the picks,
+  `starting_picks`), `particle_diameter` (A, only the size of the marker; the wizard can
+  change it),
+  `labels` (a free comma separated list, may be empty),
+  `reference_coordinates` (optional, only shown by the wizard) and the
+  `picks` `TableParam`, one row per tomogram: `tomo` and `picks`
+  (`"x,y,z,label,confident; ..."`, voxels of the tomogram with one decimal,
+  `format_picks` / `parse_picks`). Voxels are those of the viewers and the
+  jobs: `centred A = (voxel - size / 2) * pixel size`, with the size
+  (`rlnTomoSize* / rlnTomoTomogramBinning`) and pixel size of the tomogram's
+  row (`tomogram_geometry`); the coordinate `i` is the center of the voxel
+  `i`, so a click at the position `h` of a section is the coordinate
+  `h - 0.5`. Output: `particles.star` (centred coordinates, zero angles,
+  `emwPickLabel`, `emwPickConfident`; only the picks of `output_labels` and,
+  with `only_confident`, the confident ones), `tomograms.star` (a copy of
+  the input one) and `optimisation_set.star` (TomoCoordinates).
+- **Wizard** (`emwrap/base/wizards.py`): inputs `tomograms`, the rows,
+  `diameter`, `labels` and `reference`. No preview. `prepare()` lists the
+  tomograms as `MaskDrawWizard` does (the same helper, `tomogram_items`;
+  `coordinates` is the reference set, whose particles EMhub adds to the
+  pane of each tomogram) and gives `diameter` (A), `labels`, `startedFrom`
+  (the input set when its particles are the starting picks) and `draftKey`
+  (project and input, for the draft the UI keeps in the browser); the
+  inputs are `picks`, `{tomoName: [{x, y, z, label, confident}]}`, and
+  `diameter` (the UI has a field to try other sizes). Picks of
+  unknown tomograms, outside the box or with a label that is not in the
+  list are left out or changed with a warning. `finalize()` validates the
+  picks of the UI (tomogram names, inside the box, labels) and returns the
+  rows in the order of the set and the `diameter` of the UI (above 0; the
+  one of the form when the UI gives none); no picks at all is a warning.
+- **UI** (`ManualPickWizard.tsx`): see the emflow-components skill; the
+  picks are made with the VolumeViewer pick tool.
+- **Adaptor** (`ManualPickAdaptor`): the wand is on the `picks` table; OK
+  sets its rows and `particle_diameter`.
+
 ## Tests
 
 ```bash
 python -m unittest emwrap.tests.test_wizards
 python -m unittest emwrap.tests.test_mask_draw
+python -m unittest emwrap.tests.test_manual_pick
 ```
 
 The tests build a temporary project with STAR and MRC files and check form

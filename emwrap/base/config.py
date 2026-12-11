@@ -100,6 +100,11 @@ class ProcessingConfig:
             "label": "EMwrap Mask Draw",
             "output": "EMwrap"
         },
+        "emw-manual-pick": {
+            "launcher": "emwrap.base.manual_pick",
+            "label": "EMwrap Manual Picking",
+            "output": "ManualPick"
+        },
         "emw-geometry-mask": {
             "launcher": "emwrap.base.geometry_mask",
             "label": "EMwrap Geometry Mask",
