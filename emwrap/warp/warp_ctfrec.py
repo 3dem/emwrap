@@ -105,9 +105,11 @@ class WarpCtfReconstruct(WarpBasePipeline):
             ok, _ = self.updateCtfRecTsDict(tsDict, newPs)
             if not ok:
                 self.log(f"WARNING: Missing reconstructed tomogram for TS {tsDict['rlnTomoName']}")
-                # (the columns of the reconstruction are not set for it)
+                # The columns of the reconstruction are not set for it: an
+                # input that is a tomograms.star must not leave there the
+                # tomogram of the previous job
                 for c in extraLabels:
-                    tsDict.setdefault(c, '')
+                    tsDict[c] = ''
             table = newTsAllTable if ok else failedTable
             table.addRowValues(**tsDict)
 
