@@ -770,6 +770,40 @@ def _read_confidence(folder):
         return {}
 
 
+def tomogram_items(join, starPath, coordinates=None):
+    """ The tomograms of a tomograms.star (full path) for a wizard that
+    shows them one at a time (MaskDrawWizard, ManualPickWizard), in the
+    order of the set: each one {'kind': 'tomogram' (the host adds the
+    request of its viewer pane, 'pane'), 'name', 'path', 'mask': None,
+    'dimensions' (X, Y, Z of its file), 'angpix', 'coordinates': a
+    coordinates set whose particles the host shows over it, or None}.
+    join: the full path of a project path. Also return the warnings (the
+    tomograms that can not be shown are left out) and the input masks of
+    the set, {tomoName: path} (emwTomoMask). """
+    from .mask_draw import tomogram_rows, _Row
+
+    rows, masks = tomogram_rows(starPath)
+    tomograms, warnings = [], []
+    for r in rows:
+        name = r['rlnTomoName']
+        try:
+            tomo = RelionStar.getTomogram(r)
+        except ValueError:
+            warnings.append(f"{name}: no tomogram in the set, it is not shown.")
+            continue
+        full = join(tomo)
+        if not os.path.exists(full):
+            warnings.append(f"{name}: the tomogram was not found ({tomo}), it is not shown.")
+            continue
+        dims, headerAngpix = _tomogram_header(full)
+        tomograms.append({
+            'kind': 'tomogram', 'name': name, 'path': tomo, 'mask': None,
+            'dimensions': dims,
+            'angpix': RelionStar.getTomoPixelSize(_Row(r)) or headerAngpix,
+            'coordinates': coordinates})
+    return tomograms, warnings, masks
+
+
 class MaskDrawWizard(Wizard):
     """ Draw or correct one mask per tomogram with contours (see
     emwrap.base.mask_draw): the tomograms of the input set, each one shown
@@ -801,35 +835,16 @@ class MaskDrawWizard(Wizard):
     training = False
 
     def _tomograms(self, starPath, coordinates=None):
-        from .mask_draw import tomogram_rows, _Row
-
-        rows, masks = tomogram_rows(starPath)
         confidence = _read_confidence(os.path.dirname(starPath))
-        tomograms, warnings = [], []
-        for r in rows:
-            name = r['rlnTomoName']
-            try:
-                tomo = RelionStar.getTomogram(r)
-            except ValueError:
-                warnings.append(f"{name}: no tomogram in the set, it is not shown.")
-                continue
-            full = self.join(tomo)
-            if not os.path.exists(full):
-                warnings.append(f"{name}: the tomogram was not found ({tomo}), it is not shown.")
-                continue
-            dims, headerAngpix = _tomogram_header(full)
+        tomograms, warnings, masks = tomogram_items(self.join, starPath, coordinates)
+        for t in tomograms:
+            name = t['name']
             mask = masks.get(name)
             if mask and not os.path.exists(self.join(mask)):
                 warnings.append(f"{name}: the input mask was not found ({mask}).")
                 mask = None
             c = confidence.get(name)
-            tomograms.append({
-                'kind': 'tomogram', 'name': name, 'path': tomo, 'mask': mask,
-                'dimensions': dims,
-                'angpix': RelionStar.getTomoPixelSize(_Row(r)) or headerAngpix,
-                'coordinates': coordinates,
-                'flag': c.get('flag') if c else None,
-                'confidence': c})
+            t.update(mask=mask, flag=c.get('flag') if c else None, confidence=c)
         return tomograms, warnings
 
     def prepare(self, inputs):

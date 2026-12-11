@@ -466,13 +466,17 @@ def draw_chunk(task):
     return task['tomo'], int(chunk.sum(dtype=np.int64))
 
 
-def read_drawings(value):
-    """ The rows of the 'drawings' param (a TableParam: a list of rows, or
-    its JSON text). """
+def read_table_rows(value):
+    """ The rows of a TableParam value (e.g. 'drawings', or the 'picks' of
+    emw-manual-pick): a list of rows, or its JSON text. """
     from emwrap.base.job_form import _parse_table_param_value
     if isinstance(value, str):
         return _parse_table_param_value(value) if value.strip() else []
     return list(value or [])
+
+
+# The rows of the 'drawings' param (the name used by the mask jobs)
+read_drawings = read_table_rows
 
 
 def tomograms_star(inputStar, join=None):
