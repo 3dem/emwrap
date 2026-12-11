@@ -261,15 +261,17 @@ class WarpMtoolsAddSpecies(WarpMtoolsCreate):
         particles = m_species.SpeciesParticles(
             self.project.join(m_species.particles_file(speciesFile)))
         names = {os.path.splitext(n)[0] for n in self._tsNames}
-        keep, missing = set(), Counter()
+        keep, kept, missing = set(), set(), Counter()
         for i, name, _xyz, _angles, _subset in particles.rows():
             if name in names:
                 keep.add(i)
+                kept.add(name)
             else:
                 missing[name] += 1
         self._logSelection(len(keep), len(particles), missing)
+        # (only the tilt series with kept particles, as for RELION particles)
         self._checkAmbiguousTiltSeries(
-            self._tsNames, {f'{n}.tomostar' for n in names - set(missing)})
+            self._tsNames, {f'{n}.tomostar' for n in kept})
         out = f'{self.M}/m_particles_{self._speciesName()}.star'
         particles.write(self.join(out), keep)
         return out, particles.samples
@@ -321,11 +323,12 @@ class WarpMtoolsAddSpecies(WarpMtoolsCreate):
         subargs['--particles_m'] = particles_m
         if samples > 1:
             subargs['--temporal_samples'] = samples
-        mask = subargs.get('--mask') or speciesFile.replace('.species', '_mask.mrc')
+        mask = (subargs.get('--mask')
+                or m_species.species_sibling(speciesFile, '_mask.mrc'))
         if self._validateFile('mask', mask):
             subargs['--mask'] = self._linkInput(mask)
         for i in range(1, 3):
-            half = speciesFile.replace('.species', f'_half{i}.mrc')
+            half = m_species.species_sibling(speciesFile, f'_half{i}.mrc')
             if self._validateFile(f'half{i} map', half):
                 subargs[f'--half{i}'] = self._linkInput(half)
 

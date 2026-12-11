@@ -37,6 +37,21 @@ POPULATION = '''<?xml version="1.0" encoding="utf-8"?>
 </Population>
 '''
 
+PARTICLES = '''
+data_
+
+loop_
+_wrpCoordinateX1 #1
+_wrpCoordinateY1 #2
+_wrpCoordinateZ1 #3
+_wrpAngleRot1 #4
+_wrpAngleTilt1 #5
+_wrpAnglePsi1 #6
+_wrpRandomSubset #7
+_wrpSourceName #8
+_wrpSourceHash #9
+'''
+
 SOURCE = '''﻿<?xml version="1.0" encoding="utf-8"?>
 <DataSource>
 \t<Param Name="Name" Value="%s" />
@@ -205,6 +220,38 @@ class TestMtoolsAddSpecies(unittest.TestCase):
         with self.assertRaises(Exception) as ctx:
             WarpMtoolsAddSpecies._checkAmbiguousTiltSeries(
                 ts, {'TS_1.tomostar', 'TS_2.tomostar'})
+        self.assertIn('TS_2.tomostar', str(ctx.exception))
+
+    def test_species_particles_in_shared_tilt_series(self):
+        """ A tilt series in two sources only stops a species taken from M
+        when the species has particles in it. """
+        pop = self._population({'Ribo': ['TS_1.tomostar', 'TS_2.tomostar'],
+                                'Nuc': ['TS_2.tomostar', 'TS_3.tomostar']})
+        speciesFile = os.path.join(self.m, 'species', 'Ribo_edfb7256',
+                                   'Ribo.species')
+        logs = []
+
+        def prepare(rows):
+            with open(m_species.particles_file(speciesFile), 'w') as f:
+                f.write(PARTICLES + ''.join(
+                    f'  1.0 2.0 3.0  10 20 30  1  {ts}.tomostar  H\n'
+                    for ts in rows))
+            job = self._job(**{'create_species.name': 'Ribo2'})
+            job._tsNames = m_species.population_tilt_series(pop)
+            job._speciesName = lambda: 'Ribo2'
+            job.project = type('P', (), {'join': staticmethod(lambda p: p)})
+            job.join = lambda p: os.path.join(self.root, p)
+            job.log = logs.append
+            return job._prepareSpeciesParticles(speciesFile)
+
+        # TS_9 is in no source: its particle is left out
+        out, samples = prepare(['TS_1', 'TS_3', 'TS_9', 'TS_1'])
+        self.assertEqual((out, samples), ('m/m_particles_Ribo2.star', 1))
+        written = m_species.SpeciesParticles(os.path.join(self.root, out))
+        self.assertEqual([r[1] for r in written.rows()],
+                         ['TS_1', 'TS_3', 'TS_1'])
+        with self.assertRaises(Exception) as ctx:
+            prepare(['TS_1', 'TS_2'])
         self.assertIn('TS_2.tomostar', str(ctx.exception))
 
     def test_species_pixel_size(self):

@@ -35,6 +35,7 @@ from emtools.metadata import WarpPopulation
 
 # Folder of a Warp job with the tomostar files of its tilt series
 TOMOSTAR_FOLDER = 'warp_tomostar'
+SPECIES_EXT = '.species'
 
 
 def population_sources(populationFile):
@@ -102,7 +103,9 @@ def species_file(populationFile, species=''):
     if not wanted:
         chosen = wp.Species[0]
     else:
-        base = os.path.basename(wanted).replace('.species', '')
+        base = os.path.basename(wanted)
+        if base.endswith(SPECIES_EXT):
+            base = base[:-len(SPECIES_EXT)]
         for s in wp.Species:
             if wanted in (s['name'], s['id']) or base == s['name']:
                 chosen = s
@@ -114,9 +117,17 @@ def species_file(populationFile, species=''):
     return os.path.join(os.path.dirname(populationFile), chosen['path'])
 
 
+def species_sibling(speciesFile, suffix):
+    """ Path of a file of a species, next to its .species file and named
+    after it: <Name>.species -> <Name><suffix> (e.g. '_mask.mrc'). """
+    if not speciesFile.endswith(SPECIES_EXT):
+        raise Exception(f"Not a species file: {speciesFile}")
+    return speciesFile[:-len(SPECIES_EXT)] + suffix
+
+
 def particles_file(speciesFile):
     """ Path of the particles STAR file of a species. """
-    return speciesFile.replace('.species', '_particles.star')
+    return species_sibling(speciesFile, '_particles.star')
 
 
 def species_params(speciesFile):

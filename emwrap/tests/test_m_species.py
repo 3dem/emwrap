@@ -143,6 +143,21 @@ class TestMSpecies(unittest.TestCase):
                  ('ts1', (100.0, 200.0, 300.0)), ('ts1', (100.5, 200.0, 300.0))])
         self.assertEqual((keep, unmatched), ({0}, 2))
 
+    def test_species_sibling(self):
+        """ Only the extension is replaced, not a folder named like it. """
+        sp = '/p/My.species_test/m/species/Ribo_aaaa1111/Ribo.species'
+        folder = '/p/My.species_test/m/species/Ribo_aaaa1111'
+        self.assertEqual(m_species.particles_file(sp),
+                         f'{folder}/Ribo_particles.star')
+        self.assertEqual(m_species.species_sibling(sp, '_mask.mrc'),
+                         f'{folder}/Ribo_mask.mrc')
+        with self.assertRaises(Exception):
+            m_species.species_sibling(f'{folder}/Ribo_particles.star', '.mrc')
+
+    def test_species_by_file_name(self):
+        nuc = m_species.species_file(self.population, 'Nuc.species')
+        self.assertTrue(nuc.endswith('species/Nuc_bbbb2222/Nuc.species'))
+
     def test_write_subset(self):
         sp = m_species.SpeciesParticles(self.particles)
         out = os.path.join(self.tmp.name, 'subset.star')
