@@ -1,0 +1,96 @@
+{
+    "name": "emw-manual-pick",
+    "label": "EMwrap Manual Picking",
+    "help": "Pick particles by hand on tomograms: a small, careful set (tens to a few hundred particles) chosen by a person who can recognise them, e.g. to build a first reference from the data when template matching is not reliable. Open the *Pick particles* wizard: each tomogram is shown with its three sections; click a particle to pick it, center it in the Zoom view (the picked particle enlarged, along Z, Y or X) or by dragging it on the Y or X section, and give it a label and whether it is a confident pick. A circle of the particle diameter is drawn at each pick. The wizard only picks: the set is written when the job runs.\n\nTo keep the picks, press OK in the wizard and save the job; open the wizard again to go on. To go on with the picks of a job that has already run, use its output as the input of a new job.\n\nOutput:\n*optimisation_set.star* (TomoCoordinates): the picks (particles.star) and the input tomograms (tomograms.star, a copy), e.g. the input of emw-warp-export_particles.\n*particles.star*: rlnTomoName, rlnCenteredCoordinateX/Y/ZAngst (from the tomogram center), rlnAngleRot/Tilt/Psi (zeros: the orientations are found later by alignment), emwPickLabel and emwPickConfident.",
+    "wizards": [
+        {
+            "id": "manual_pick",
+            "label": "Pick particles",
+            "adaptor": "emwrap.base.wizards.ManualPickAdaptor",
+            "params": [
+                "picks"
+            ]
+        }
+    ],
+    "sections": [
+        {
+            "label": "Input",
+            "params": [
+                {
+                    "name": "input_tomograms",
+                    "label": "Input tomograms or coordinates:",
+                    "paramClass": "PathParam",
+                    "pointerClass": "Tomograms, TomoCoordinates, TomoParticles",
+                    "help": "tomograms.star of the tomograms to pick on, or the optimisation_set.star of coordinates / particles.\n\n*Coordinates*: the particles are picked on their tomograms and, while the Picks table is empty, the particles of the set are the starting picks (their positions with the refinement shifts; their labels, if it is the output of another emw-manual-pick job): to go on with the picks of a job that has run, to bring in a set made outside of the project, or to clean the picks of a picker by hand. Their orientations are not kept."
+                },
+                {
+                    "name": "particle_diameter",
+                    "label": "Particle diameter (A):",
+                    "paramClass": "FloatParam",
+                    "default": 100,
+                    "help": "Diameter of the particle (Angstrom): a circle of this size is drawn at each pick on the three sections, to center it and to see the overlaps. It is only the size of the marker, the output does not depend on it. It can also be changed in the wizard while picking: OK writes the value set there here."
+                },
+                {
+                    "name": "labels",
+                    "label": "Labels:",
+                    "paramClass": "StringParam",
+                    "default": "top, side, unsure",
+                    "allowsEmpty": true,
+                    "help": "The labels a pick can have, separated by commas (one word each), e.g. the view of the particle or its kind. They are written in the emwPickLabel column and can be used to write only some of the picks ('Labels to write'). Empty: no labels."
+                },
+                {
+                    "name": "reference_coordinates",
+                    "label": "Reference coordinates (optional):",
+                    "paramClass": "PathParam",
+                    "pointerClass": "TomoCoordinates, TomoParticles",
+                    "allowsEmpty": true,
+                    "help": "optimisation_set.star of other coordinates or particles of the same tomograms (matched by rlnTomoName), shown as dots over the tomograms while picking: e.g. the picks of a picker, or the particles of another species to stay away from. They are only shown, not written to the output."
+                },
+                {
+                    "label": "Picks",
+                    "paramClass": "Group",
+                    "params": [
+                        {
+                            "name": "picks",
+                            "label": "Picks",
+                            "paramClass": "TableParam",
+                            "help": "One row per tomogram with picks, filled by the *Pick particles* wizard.\n\n*Picks*: 'x,y,z,label,confident; ...': the position in voxels of the tomogram (the coordinate i is the center of the voxel i), the label (one of 'Labels', or empty) and 1 for a confident pick, 0 for a doubtful one. The label and confident can be left out: '120,340.5,88'.\n\nThe positions are written in Angstrom from the tomogram center: (voxel - size / 2) x pixel size, with the size and the pixel size of the tomogram in the input set.",
+                            "params": [
+                                {
+                                    "name": "tomo",
+                                    "label": "Tomogram",
+                                    "paramClass": "StringParam"
+                                },
+                                {
+                                    "name": "picks",
+                                    "label": "Picks",
+                                    "paramClass": "StringParam",
+                                    "help": "x,y,z,label,confident; ..."
+                                }
+                            ]
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "label": "Output",
+            "params": [
+                {
+                    "name": "output_labels",
+                    "label": "Labels to write:",
+                    "paramClass": "StringParam",
+                    "allowsEmpty": true,
+                    "help": "Write only the picks with these labels, separated by commas (e.g. 'top'). Empty: all the picks, also those without a label.\n\nThe label columns are not kept by the jobs that extract the particles (emw-warp-export_particles writes its own particles.star), so a set with only some of the picks is made here: e.g. a second job with the output of this one as its input and the labels to write."
+                },
+                {
+                    "name": "only_confident",
+                    "label": "Only the confident picks?",
+                    "paramClass": "BooleanParam",
+                    "default": false,
+                    "help": "Yes: write only the picks marked as confident. No: all of them (the emwPickConfident column says which ones are)."
+                }
+            ]
+        }
+    ]
+}
