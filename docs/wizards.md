@@ -462,7 +462,7 @@ them) and emflow displays them.
   `coordinates` is the reference set, whose particles EMhub adds to the
   pane of each tomogram) and gives `diameter` (A), `labels`, `startedFrom`
   (the input set when its particles are the starting picks) and `draftKey`
-  (project and input, for the draft the UI keeps in the browser); the
+  (project and input, for the draft the UI keeps in the browser until OK); the
   inputs are `picks`, `{tomoName: [{x, y, z, label, confident}]}`, and
   `diameter` (the UI has a field to try other sizes). Picks of
   unknown tomograms, outside the box or with a label that is not in the
