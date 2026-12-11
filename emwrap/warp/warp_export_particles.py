@@ -24,6 +24,7 @@ from emtools.jobs import Batch, Args
 
 from .warp import WarpBasePipeline
 from . import m_species
+from . import relion_convert
 
 
 WARP_TOMOGRAM_REQUIRED_COLUMNS = [
@@ -129,6 +130,11 @@ class WarpExportParticles(WarpBasePipeline):
         self.mkdir('Particles')
 
         batch = Batch(id=self.name, path=self.path)
+        if self._populationInput():
+            # Before the export, so that a tilt series that can not be
+            # written for RELION stops the job at the start
+            self._writeRefinedTiltSeries(batch, particlesTable, tomoTable)
+
         subargs = self.get_subargs("ts_export_particles")
         outStar = "particles.star"
         args = Args({
@@ -530,6 +536,24 @@ class WarpExportParticles(WarpBasePipeline):
                 particlesTable, tomoTable)
         }
 
+    def _writeRefinedTiltSeries(self, batch, particlesTable, tomoTable):
+        """ Write the tilt series with particles to export as M refined them
+        (image warp and defocus of every tilt), in the RELION data model:
+        tomograms.star will point to them, not to the ones of the input. """
+        names = self._collectExportedTomoNames(particlesTable, tomoTable)
+        self.log("Writing the tilt series refined by M in the RELION data model.")
+        relion_convert.write_refined_tilt_series(
+            self, batch, self.join(self.TS),
+            self.project.join(self._inputTomogramsStar), names)
+
+    def _refinedTiltSeries(self):
+        """ Columns of tomograms.star of the tilt series refined by M (see
+        relion_convert.refined_tilt_series), if they were written. """
+        if not self._populationInput():
+            return {}
+        return relion_convert.refined_tilt_series(
+            self.join(relion_convert.REFINED_STAR))
+
     def _writeFilteredTomogramsStar(self):
         """Write tomograms.star subset for tomograms that passed the particle filter."""
         self._ensureInputsResolved()
@@ -548,20 +572,33 @@ class WarpExportParticles(WarpBasePipeline):
         # tomogram: not the one of the input after M refined it
         tomoCs = self._exportedCs()
         refinedCs = 0
-        filtered = Table(inputTable.getColumnNames())
+        # Tilt series as refined by M (export from an M population)
+        refined = self._refinedTiltSeries()
+        filtered = Table(relion_convert.refined_columns(
+            inputTable.getColumnNames(), refined))
         for row in inputTable:
             name = self._normalizeTomoName(row.rlnTomoName)
             if name in subsetNames:
+                values = row._asdict()
                 cs = tomoCs.get(name)
                 if (cs is not None and hasattr(row, 'rlnSphericalAberration')
                         and abs(cs - float(row.rlnSphericalAberration)) > 1e-4):
-                    row = row._replace(rlnSphericalAberration=cs)
+                    values['rlnSphericalAberration'] = cs
                     refinedCs += 1
-                filtered.addRow(row)
+                if refined:
+                    if name not in refined:
+                        raise Exception(
+                            f"Tilt series {name} was not written as refined "
+                            f"by M ({relion_convert.REFINED_STAR}).")
+                    values.update(refined[name])
+                filtered.addRowValues(**values)
         if refinedCs:
             self.log(f"Spherical aberration of {Color.green(refinedCs)} "
                      f"tomograms set to the one of their exported particles "
                      f"(refined by M).")
+        if refined:
+            self.log(f"Tilt series of {Color.green(len(filtered))} tomograms "
+                     f"described as refined by M (image warp and defocus).")
 
         if not len(filtered):
             raise Exception(
@@ -727,11 +764,13 @@ class WarpExportParticles(WarpBasePipeline):
     def _writeWarpRelionSet(self):
         """ Keep the RELION set written by Warp as warp_particles.star,
         warp_tomograms.star and warp_optimisation_set.star, only with the
-        paths made relative to the project. Unlike our tomograms.star (copied
-        from the input tomograms), the tilt series of this set are described
-        with the alignment and CTF that Warp used to extract the particles.
-        Its coordinates and defocus refer to the volume defined in
-        warp_tomograms.star, so the three files must be used together.
+        paths made relative to the project. The tilt series of this set are
+        described by Warp itself, with the alignment and CTF that it used to
+        extract the particles (our tomograms.star describes the ones of the
+        input tomograms or, from an M population, the ones refined by M
+        written with relion_convert). Its coordinates and defocus refer to
+        the volume defined in warp_tomograms.star, so the three files must
+        be used together.
         """
         warpTomoFn = self.join('particles_tomograms.star')
         warpPtsFn = self.join('particles_original.star')

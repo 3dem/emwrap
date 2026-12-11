@@ -23,6 +23,7 @@ from emtools.metadata import StarFile
 
 from .warp_ctfrec import WarpCtfReconstruct
 from . import m_species
+from . import relion_convert
 
 
 def input_warp_folder(tomostars):
@@ -84,9 +85,10 @@ class WarpReconstruct(WarpCtfReconstruct):
     those of the source of that population, as refined by M. Without a pixel
     size, the one of the input tomograms is used.
 
-    With a population, the output tomograms.star still describes the tilt
-    series as they were before M (rlnTomoTiltSeriesStarFile and the other
-    columns of the input): only the tomograms and their defocus are new.
+    With a population, the output tomograms.star describes the tilt series
+    as M refined them: they are written again in the RELION data model (image
+    warp and defocus of every tilt, see relion_convert), so that RELION and
+    the jobs after this one use the refinement of M.
     """
     name = 'emw-warp-reconstruct'
     ANGPIX = 'ts_reconstruct.angpix'
@@ -140,6 +142,13 @@ class WarpReconstruct(WarpCtfReconstruct):
         # of the previous job must not be overwritten
         self._removeImportedTsReconstruction()
         self.filterTomostars(self.path, names)
+        if self._populationInput():
+            # Before the reconstruction, so that a tilt series that can not
+            # be written for RELION stops the job at the start
+            self.log("Writing the tilt series refined by M in the RELION "
+                     "data model.")
+            relion_convert.write_refined_tilt_series(
+                self, batch, self.join(self.TS), inputTs, names)
 
         args = Args({
             'WarpTools': 'ts_reconstruct',
@@ -150,6 +159,26 @@ class WarpReconstruct(WarpCtfReconstruct):
         args.update(self.get_subargs('ts_reconstruct', '--'))
         self.batch_execute('ts_reconstruct', batch, args)
         self.updateBatchInfo(batch)
+
+    def _refinedTiltSeries(self):
+        """ Columns of tomograms.star of the tilt series refined by M (see
+        relion_convert.refined_tilt_series), if they were written. """
+        if not hasattr(self, '_refined'):
+            self._refined = {}
+            if self._populationInput():
+                self._refined = relion_convert.refined_tilt_series(
+                    self.join(relion_convert.REFINED_STAR))
+        return self._refined
+
+    def _outputColumns(self, columns):
+        return relion_convert.refined_columns(columns,
+                                              self._refinedTiltSeries())
+
+    def updateCtfRecTsDict(self, tsDict, newPs=None):
+        """ Also point the tilt series to its description as refined by M. """
+        result = super().updateCtfRecTsDict(tsDict, newPs)
+        tsDict.update(self._refinedTiltSeries().get(tsDict['rlnTomoName'], {}))
+        return result
 
     def _isOutputTs(self, tsDict):
         """ Input tilt series that are not in the population source were not

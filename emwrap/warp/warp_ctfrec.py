@@ -93,8 +93,9 @@ class WarpCtfReconstruct(WarpBasePipeline):
         failedStarFile = batch.join('failed_tilt_series.star')
         # An input that is already a tomograms.star has these columns: they
         # are replaced by those of the new tomograms, not duplicated
-        columns = [c for c in tsAllTable.getColumnNames()
-                   if c not in extraLabels] + extraLabels
+        columns = self._outputColumns(
+            [c for c in tsAllTable.getColumnNames()
+             if c not in extraLabels] + extraLabels)
         newTsAllTable = Table(columns)
         failedTable = Table(columns)
         for tsRow in tsAllTable:
@@ -119,6 +120,11 @@ class WarpCtfReconstruct(WarpBasePipeline):
         outputNodes = [[newTsStarFile, 'TomogramGroupMetadata.star.relion.tomo.Tomograms']]
         self.writeRelionOutputNodes(outputNodes)
         self.updateBatchInfo(batch)
+
+    def _outputColumns(self, columns):
+        """ Columns of the output tomograms.star: the ones of the input and
+        of the reconstruction, for subclasses that set others. """
+        return columns
 
     def _isOutputTs(self, tsDict):
         """ Whether an input tilt series (row as a dict) was asked to be
