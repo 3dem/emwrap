@@ -1,0 +1,251 @@
+"""
+Particles of an M species (emwrap.warp.m_species): reading the particles
+file, choosing the species of a population and selecting a subset by
+position, as used by Warp Export Particles ('M population') and by
+emw-warp-mtools_subset.
+
+    python -m unittest emwrap.tests.test_m_species
+
+Author: Daniel Marchan Torres
+"""
+
+import os
+import tempfile
+import unittest
+
+from emwrap.warp import m_species
+
+
+POPULATION = '''<?xml version="1.0" encoding="utf-8"?>
+<Population>
+\t<Param Name="Name" Value="Test" />
+\t<Species>
+\t\t<Species GUID="aaaa1111-0000-0000-0000-000000000000" Path="species/Ribo_aaaa1111/Ribo.species" />
+\t\t<Species GUID="bbbb2222-0000-0000-0000-000000000000" Path="species/Nuc_bbbb2222/Nuc.species" />
+\t</Species>
+\t<Sources>
+\t\t<Source GUID="cccc3333-0000-0000-0000-000000000000" Path="sources/A/warp_tiltseries/A.source" />
+\t</Sources>
+\t<LastRefinementOptions>
+\t\t<Param Name="NIterations" Value="3" />
+\t\t<Param Name="DoParticlePoses" Value="True" />
+\t</LastRefinementOptions>
+</Population>
+'''
+
+HEADER = '''
+data_
+
+loop_
+_wrpCoordinateX1 #1
+_wrpCoordinateY1 #2
+_wrpCoordinateZ1 #3
+_wrpAngleRot1 #4
+_wrpAngleTilt1 #5
+_wrpAnglePsi1 #6
+_wrpRandomSubset #7
+_wrpSourceName #8
+_wrpSourceHash #9
+'''
+
+ROWS = [
+    '  100.0  200.0  300.0   10.0  20.0  30.0  1   ts1.tomostar  HASH1\n',
+    '  500.0  600.0  700.0   11.0  21.0  31.0  2   ts1.tomostar  HASH1\n',
+    '  100.0  200.0  300.0   12.0  22.0  32.0  1   ts2.tomostar  HASH2\n',
+    '  900.0  900.0  900.0   13.0  23.0  33.0  2   ts2.tomostar  HASH2\n',
+]
+
+TWO_SAMPLES = '''
+data_
+
+loop_
+_wrpCoordinateX1 #1
+_wrpCoordinateY1 #2
+_wrpCoordinateZ1 #3
+_wrpCoordinateX2 #4
+_wrpCoordinateY2 #5
+_wrpCoordinateZ2 #6
+_wrpAngleRot1 #7
+_wrpAngleTilt1 #8
+_wrpAnglePsi1 #9
+_wrpAngleRot2 #10
+_wrpAngleTilt2 #11
+_wrpAnglePsi2 #12
+_wrpRandomSubset #13
+_wrpSourceName #14
+_wrpSourceHash #15
+  100.0 200.0 300.0  104.0 202.0 300.0  10 20 30  11 21 31  1  ts1.tomostar  HASH1
+'''
+
+
+class TestMSpecies(unittest.TestCase):
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.m = os.path.join(self.tmp.name, 'm')
+        for name in ('Ribo_aaaa1111', 'Nuc_bbbb2222'):
+            os.makedirs(os.path.join(self.m, 'species', name))
+        self.population = os.path.join(self.m, 'Test.population')
+        with open(self.population, 'w') as f:
+            f.write(POPULATION)
+        self.particles = os.path.join(self.m, 'species', 'Nuc_bbbb2222',
+                                      'Nuc_particles.star')
+        with open(self.particles, 'w') as f:
+            f.write(HEADER + ''.join(ROWS))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_species_file(self):
+        first = m_species.species_file(self.population)
+        self.assertTrue(first.endswith('species/Ribo_aaaa1111/Ribo.species'))
+        for wanted in ('Nuc', 'bbbb2222-0000-0000-0000-000000000000',
+                       'species/Nuc_bbbb2222/Nuc.species'):
+            sf = m_species.species_file(self.population, wanted)
+            self.assertTrue(sf.endswith('species/Nuc_bbbb2222/Nuc.species'), wanted)
+        self.assertEqual(m_species.particles_file(sf), self.particles)
+        with self.assertRaises(Exception):
+            m_species.species_file(self.population, 'Other')
+
+    def test_read(self):
+        sp = m_species.SpeciesParticles(self.particles)
+        self.assertEqual(len(sp), 4)
+        self.assertEqual(sp.samples, 1)
+        rows = list(sp.rows())
+        self.assertEqual(rows[1], (1, 'ts1', (500.0, 600.0, 700.0),
+                                   (11.0, 21.0, 31.0), '2'))
+        self.assertEqual(rows[3][1], 'ts2')
+
+    def test_temporal_samples(self):
+        with open(self.particles, 'w') as f:
+            f.write(TWO_SAMPLES)
+        sp = m_species.SpeciesParticles(self.particles)
+        self.assertEqual(sp.samples, 2)
+        _i, _name, xyz, angles, _subset = next(sp.rows())
+        self.assertEqual(xyz, (102.0, 201.0, 300.0))   # mean of the samples
+        self.assertEqual(angles, (10.0, 20.0, 30.0))   # first sample
+
+    def test_not_a_species_file(self):
+        with open(self.particles, 'w') as f:
+            f.write('\ndata_particles\n\nloop_\n_rlnTomoName #1\nts1\n')
+        with self.assertRaises(Exception):
+            m_species.SpeciesParticles(self.particles)
+
+    def test_match(self):
+        sp = m_species.SpeciesParticles(self.particles)
+        # Same position in two tilt series: the tilt series decides
+        keep, unmatched = m_species.match_particles(
+            sp, [('ts2', (100.2, 200.1, 299.9)), ('ts1', (500.0, 600.0, 700.0))])
+        self.assertEqual((keep, unmatched), ({1, 2}, 0))
+        # Too far, unknown tilt series and a particle selected twice
+        keep, unmatched = m_species.match_particles(
+            sp, [('ts1', (110.0, 200.0, 300.0)), ('ts9', (100.0, 200.0, 300.0)),
+                 ('ts1', (100.0, 200.0, 300.0)), ('ts1', (100.5, 200.0, 300.0))])
+        self.assertEqual((keep, unmatched), ({0}, 2))
+
+    def test_write_subset(self):
+        sp = m_species.SpeciesParticles(self.particles)
+        out = os.path.join(self.tmp.name, 'subset.star')
+        sp.write(out, {3, 0})
+        with open(out) as f:
+            self.assertEqual(f.read(), HEADER + ROWS[0] + ROWS[3])
+        again = m_species.SpeciesParticles(out)
+        self.assertEqual([r[1] for r in again.rows()], ['ts1', 'ts2'])
+        # Writing everything gives the input file back
+        sp.write(out, range(4))
+        with open(out) as f, open(self.particles) as g:
+            self.assertEqual(f.read(), g.read())
+
+
+class TestExportedOptics(unittest.TestCase):
+    """ Spherical aberration of the tomograms of an export (refined by M). """
+
+    def test_particles_origin(self):
+        """ The population is only used with 'Particles from: M population'. """
+        from emwrap.warp.warp_export_particles import WarpExportParticles
+        pop = 'WarpMCore/job141/m/Nucleosome.population'
+
+        def population(**args):
+            job = WarpExportParticles.__new__(WarpExportParticles)
+            job._args = args
+            return job._populationInput()
+        self.assertEqual(population(particles_origin='1', input_population=pop), pop)
+        # A population left in the hidden field is not used
+        self.assertEqual(population(particles_origin='0', input_population=pop), '')
+        self.assertEqual(population(particles_origin='0'), '')
+        with self.assertRaises(Exception):
+            population(particles_origin='1')
+        # Jobs saved before the choice existed
+        self.assertEqual(population(input_population=pop), pop)
+        self.assertEqual(population(), '')
+
+    def test_cs_by_tomogram(self):
+        from collections import namedtuple
+        from emwrap.warp.warp_export_particles import particles_cs_by_tomogram
+        Optics = namedtuple('Optics', ['rlnOpticsGroup', 'rlnSphericalAberration'])
+        Particle = namedtuple('Particle', ['rlnTomoName', 'rlnOpticsGroup'])
+        optics = [Optics(1, 2.698), Optics(2, 2.671)]
+        particles = [Particle('TS_1', 1), Particle('TS_2', 2), Particle('TS_1', 1)]
+        self.assertEqual(particles_cs_by_tomogram(optics, particles),
+                         {'TS_1': 2.698, 'TS_2': 2.671})
+        self.assertEqual(particles_cs_by_tomogram(None, particles), {})
+        with self.assertRaises(Exception):
+            particles_cs_by_tomogram(optics, particles + [Particle('TS_1', 2)])
+
+
+class TestWarpRelionSet(unittest.TestCase):
+    """ The RELION set written by Warp is kept with project paths. """
+
+    def test_write(self):
+        from emtools.metadata import StarFile
+        from emwrap.warp.warp_export_particles import WarpExportParticles
+        cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as project:
+            os.chdir(project)
+            try:
+                path = 'WarpExportParticles/job001'
+                os.makedirs(path)
+                with open(f'{path}/particles_original.star', 'w') as f:
+                    f.write("data_general\n\n_rlnTomoSubTomosAre2DStacks 1\n\n"
+                            "data_particles\n\nloop_\n_rlnTomoName #1\n"
+                            "_rlnCoordinateX #2\n_rlnImageName #3\n"
+                            "TS_1.tomostar 10.5 Particles/TS_1/p1.mrcs\n")
+                with open(f'{path}/particles_tomograms.star', 'w') as f:
+                    f.write("data_global\n\nloop_\n_rlnTomoName #1\n"
+                            "_rlnTomoTiltSeriesName #2\n"
+                            "TS_1.tomostar dummy_tiltseries.mrc\n\n"
+                            "data_TS_1.tomostar\n\nloop_\n_rlnDefocusU #1\n"
+                            "25000.0\n24000.0\n")
+                job = WarpExportParticles.__new__(WarpExportParticles)
+                job.join = lambda *p: os.path.join(path, *p)
+                job.log = lambda *a, **k: None
+                job._writeWarpRelionSet()
+
+                def rows(fn, table):
+                    return list(StarFile.getTableFromFile(table, f'{path}/{fn}'))
+                ios = rows('warp_optimisation_set.star', 'optimisation_set')[0]
+                self.assertEqual(ios.rlnTomoParticlesFile,
+                                 f'{path}/warp_particles.star')
+                self.assertEqual(ios.rlnTomoTomogramsFile,
+                                 f'{path}/warp_tomograms.star')
+                # Names and coordinates as Warp wrote them, paths in the project
+                p = rows('warp_particles.star', 'particles')[0]
+                self.assertEqual(p.rlnTomoName, 'TS_1.tomostar')
+                self.assertEqual(float(p.rlnCoordinateX), 10.5)
+                self.assertEqual(p.rlnImageName, f'{path}/Particles/TS_1/p1.mrcs')
+                t = rows('warp_tomograms.star', 'global')[0]
+                self.assertEqual(t.rlnTomoTiltSeriesName,
+                                 f'{path}/dummy_tiltseries.mrc')
+                self.assertEqual(len(rows('warp_tomograms.star', 'TS_1.tomostar')), 2)
+
+                # Nothing is written without the files of Warp
+                os.remove(f'{path}/particles_tomograms.star')
+                os.remove(f'{path}/warp_tomograms.star')
+                job._writeWarpRelionSet()
+                self.assertFalse(os.path.exists(f'{path}/warp_tomograms.star'))
+            finally:
+                os.chdir(cwd)
+
+
+if __name__ == '__main__':
+    unittest.main()

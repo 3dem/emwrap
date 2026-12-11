@@ -91,13 +91,22 @@ class WarpCtfReconstruct(WarpBasePipeline):
         ]
         newPs = self.reconstructPs()
         failedStarFile = batch.join('failed_tilt_series.star')
-        newTsAllTable = Table(tsAllTable.getColumnNames() + extraLabels)
-        failedTable = Table(newTsAllTable.getColumnNames())
+        # An input that is already a tomograms.star has these columns: they
+        # are replaced by those of the new tomograms, not duplicated
+        columns = [c for c in tsAllTable.getColumnNames()
+                   if c not in extraLabels] + extraLabels
+        newTsAllTable = Table(columns)
+        failedTable = Table(columns)
         for tsRow in tsAllTable:
             tsDict = tsRow._asdict()
+            if not self._isOutputTs(tsDict):
+                continue
             ok, _ = self.updateCtfRecTsDict(tsDict, newPs)
             if not ok:
                 self.log(f"WARNING: Missing reconstructed tomogram for TS {tsDict['rlnTomoName']}")
+                # (the columns of the reconstruction are not set for it)
+                for c in extraLabels:
+                    tsDict.setdefault(c, '')
             table = newTsAllTable if ok else failedTable
             table.addRowValues(**tsDict)
 
@@ -110,6 +119,11 @@ class WarpCtfReconstruct(WarpBasePipeline):
         outputNodes = [[newTsStarFile, 'TomogramGroupMetadata.star.relion.tomo.Tomograms']]
         self.writeRelionOutputNodes(outputNodes)
         self.updateBatchInfo(batch)
+
+    def _isOutputTs(self, tsDict):
+        """ Whether an input tilt series (row as a dict) was asked to be
+        reconstructed: if not, it is left out of the output, not failed. """
+        return True
 
     def _removeImportedTsReconstruction(self):
         """Drop a previous reconstruction folder linked during input import."""

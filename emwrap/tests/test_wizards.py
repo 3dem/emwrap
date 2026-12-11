@@ -190,6 +190,20 @@ class TestWizards(unittest.TestCase):
         self.assertAlmostEqual(compute_mask(binned, 0.5, invert=True).mean(),
                                1 - compute_mask(binned, 0.5).mean())
 
+        # Isolated voxels over the threshold: the block mean hides them, but
+        # Relion extends each one into a ball, so the tentative mask must too
+        noisy = (r < 40).astype(np.float32)
+        noisy[20:180:20, 20:180:20, 20:180:20] = 1.0
+        self._write_mrc('Refine3D/job020/noisy.mrc', (n, n, n), angpix=1.5,
+                        data=noisy)
+        binnedNoisy = load_binned_map(self.project.join('Refine3D/job020/noisy.mrc'))
+        self.assertLess((binnedNoisy.data >= 0.5).sum(), (binnedNoisy.peak >= 0.5).sum())
+        clean = compute_mask(binned, 0.5, extend=6).mean()
+        self.assertGreater(compute_mask(binnedNoisy, 0.5, extend=6).mean(), 1.5 * clean)
+        # ... and a lowpass removes them
+        self.assertAlmostEqual(compute_mask(binnedNoisy, 0.5, lowpass=30, extend=6).mean(),
+                               clean, delta=0.1 * clean)
+
         prefix = 'relion_mask_create.volume.'
         params = {'relion_mask_create.denovo': False,
                   prefix + 'i': 'Refine3D/job020/run_class001.mrc',

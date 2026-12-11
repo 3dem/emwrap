@@ -135,6 +135,11 @@ class ProcessingConfig:
             "label": "Warp CTF and Reconstruction",
             "output": "WarpCtfRec"
         },
+        "emw-warp-reconstruct": {
+            "launcher": "emwrap.warp.warp_reconstruct",
+            "label": "Warp Reconstruction only",
+            "output": "WarpReconstruct"
+        },
         "emw-warp-otf": {
             "launcher": "emwrap.warp.warp_otf",
             "label": "Warp OTF Preprocessing",
@@ -172,6 +177,11 @@ class ProcessingConfig:
             "label": "Warp M Create Population",
             "output": "WarpMCreatePopulation"
         },
+        "emw-warp-mtools_add_species": {
+            "launcher": "emwrap.warp.warp_mtools_add_species",
+            "label": "Warp M Add Species",
+            "output": "WarpMAddSpecies"
+        },
         "emw-warp-mcore": {
             "launcher": "emwrap.warp.warp_mcore",
             "label": "Warp MCore Refine",
@@ -186,6 +196,11 @@ class ProcessingConfig:
             "launcher": "emwrap.warp.warp_mtools_resample",
             "label": "Warp M Resample",
             "output": "WarpMResample"
+        },
+        "emw-warp-mtools_subset": {
+            "launcher": "emwrap.warp.warp_mtools_subset",
+            "label": "Warp M Subset Species",
+            "output": "WarpMSubset"
         },
         "relion.motioncorr.tomo": {
             "launcher": "emwrap.relion.native",

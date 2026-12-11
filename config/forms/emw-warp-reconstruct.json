@@ -1,0 +1,84 @@
+{
+    "name": "emw-warp-reconstruct",
+    "label": "Warp Reconstruction only",
+    "help": "Reconstructs again tomograms that Warp already reconstructed, without estimating the CTF again.\n\n*When to use it*:\n- *Tomograms after M*: give an M population. The tomograms are made from the tilt series as M refined them (alignment, image warp and CTF), for example to pick particles again in better tomograms.\n- *Another pixel size*: leave the population empty and give the voxel size.\n\n*What you give*: the tomograms to redo (tomograms.star of Warp CTF and Reconstruction, or a subset of it).\n\n*What you get*: a tomograms.star like that of Warp CTF and Reconstruction. The input tomograms are not modified.\n\n*Keep in mind*:\n- With a population, only the tilt series that are in it are reconstructed (M keeps those with particles); the job log lists the others. A population with several sources needs one job per source.\n- With a population, use the output for picking, and export the picked particles with Warp Particles Export giving the tomograms of this job as input tomograms (Particles from: Coordinates): the particles are then extracted from the tilt series refined by M, which this job keeps. Do not extract subtomograms from it in RELION: its tilt-series description is still the one before M.\n\n*REFERENCES*:\n[[https://warpem.github.io/warp/reference/warptools/api/tilt_series/?h=ts_reconstruct#ts_reconstruct][ts_reconstruct]]",
+    "sections": [
+        {
+            "label": "Input",
+            "params": [
+                {
+                    "name": "input_tomograms",
+                    "label": "Input tomograms:",
+                    "pattern": "",
+                    "help": "Required. The tomograms to reconstruct again: tomograms.star of a Warp CTF and Reconstruction job (or a subset of it). All of them must come from one Warp job.\n\nTomograms are asked, and not tilt series, because the CTF of the tilt series is estimated in the Warp CTF and Reconstruction job: its tomograms.star is the output that has the tilt series with their CTF.",
+                    "paramClass": "PathParam",
+                    "pointerClass": "Tomograms"
+                },
+                {
+                    "name": "input_population",
+                    "label": "M population (optional):",
+                    "paramClass": "PathParam",
+                    "pointerClass": "WarpPopulation",
+                    "allowsEmpty": true,
+                    "help": "Leave it empty to reconstruct from the tilt series of the input tomograms as they are.\n\nGive the .population file of an M job (for example WarpMCore/job042/m/Ribo.population) to reconstruct from the tilt series refined by M. Input tomograms whose tilt series are not in the population are not reconstructed."
+                },
+                {
+                    "label": "Reconstruct",
+                    "paramClass": "Group",
+                    "params": [
+                        {
+                            "name": "ts_reconstruct.angpix",
+                            "label": "Voxel size (\u00c5/px):",
+                            "paramClass": "FloatParam",
+                            "help": "Pixel size of the new tomograms in Angstrom. Leave it empty to use the pixel size of the input tomograms.",
+                            "allowsEmpty": true
+                        },
+                        {
+                            "name": "ts_reconstruct.halfmap_frames",
+                            "label": "Write half-tomograms?",
+                            "paramClass": "BooleanParam",
+                            "help": "Also write two half-tomograms (even and odd), each from half of the frames, for denoising. It needs the frame averages of the halves (motion correction run with half averages)."
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "label": "Compute",
+            "params": [
+                {
+                    "name": "gpus",
+                    "label": "GPUs",
+                    "help": "If it is a single number (N), it will represent the total number of GPUs (0..N-1). It there are multiple values, it will be the specific GPUs ID."
+                },
+                {
+                    "name": "ts_reconstruct.perdevice",
+                    "label": "Processes per device",
+                    "default": 2,
+                    "paramClass": "IntParam",
+                    "help": "(--perdevice in ts_reconstruct)"
+                },
+                {
+                    "label": "Launchers",
+                    "paramClass": "Group",
+                    "help": "Launchers to use for the different programs",
+                    "collapsed": true,
+                    "params": [
+                        {
+                            "name": "register_output_only",
+                            "label": "Register output only",
+                            "paramClass": "BooleanParam",
+                            "help": "Register output only, without running the job. Output files (e.g. STAR files) will be re-generated, but the the underlying programs will not be executed."
+                        },
+                        {
+                            "name": "launcher_warp",
+                            "label": "WARP",
+                            "paramClass": "StringParam",
+                            "help": "Launcher to use for Warp"
+                        }
+                    ]
+                }
+            ]
+        }
+    ]
+}

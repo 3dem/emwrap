@@ -23,6 +23,7 @@ from emtools.metadata import StarFile, Table, RelionStar
 from emtools.jobs import Batch, Args
 
 from .warp import WarpBasePipeline
+from . import m_species
 
 
 WARP_TOMOGRAM_REQUIRED_COLUMNS = [
@@ -47,12 +48,40 @@ RELION5_CENTERED_COORD_COLUMNS = [
     'rlnCenteredCoordinateZAngst',
 ]
 
+# RELION set as Warp writes it (particles, tilt series and their optimisation
+# set), kept next to ours: its tilt series carry the alignment and the CTF
+# used for the export (the ones refined by M, if the export is from M).
+# Its tomograms star names dummy_tiltseries.mrc, which is kept for RELION.
+WARP_SET_PREFIX = 'warp_'
+
 UNUSED_WARP_OUTPUTS = [
     'tomograms.star',
     'particles_tomograms.star',
-    'dummy_tiltseries.mrc',
     'dummy_tiltseries.mrcs',
 ]
+
+
+def particles_cs_by_tomogram(opticsTable, particlesTable):
+    """ {rlnTomoName: spherical aberration} of the exported particles, from
+    the optics group of the particles of each tomogram.
+
+    Warp writes in the optics table the Cs of each tilt series, which is not
+    the nominal one after M refined it (MCore --ctf_cs). Relion requires the
+    tomograms table to have the same value (validateParticleOptics).
+    """
+    groupCs = {str(row.rlnOpticsGroup): float(row.rlnSphericalAberration)
+               for row in opticsTable or []
+               if hasattr(row, 'rlnSphericalAberration')}
+    tomoCs = {}
+    for row in particlesTable or []:
+        cs = groupCs.get(str(getattr(row, 'rlnOpticsGroup', '')))
+        if cs is None:
+            continue
+        if tomoCs.setdefault(row.rlnTomoName, cs) != cs:
+            raise Exception(
+                f"The particles of tomogram {row.rlnTomoName} have optics "
+                f"groups with different spherical aberration.")
+    return tomoCs
 
 
 class WarpExportParticles(WarpBasePipeline):
@@ -64,6 +93,7 @@ class WarpExportParticles(WarpBasePipeline):
         self._inputTomogramsStar = None
         self._exportedParticleLookup = {}
         self._tomoLookup = {}
+        self._speciesTable = None
 
         if not self._register_output_only():
             self._export()
@@ -86,6 +116,9 @@ class WarpExportParticles(WarpBasePipeline):
 
         warpPath = self.project.join(firstRow.wrpTomostar)
         warpFolder = os.path.dirname(os.path.dirname(warpPath))
+        if self._populationInput():
+            # Tilt series as refined by M, not the ones of the reconstruction
+            warpFolder = self._populationSourceFolder(tomoTable)
 
         total_pts, total_tomograms = self._buildAllCoordinates(particlesTable, tomoTable)
         self.log(f"Exporting {Color.green(total_pts)} particles "
@@ -140,6 +173,8 @@ class WarpExportParticles(WarpBasePipeline):
                     "skipping post-processing. Check input coordinates and Warp export logs."
                 )
 
+        self._writeWarpRelionSet()
+
         self._removeUnusedWarpOutputs()
         self._writeFilteredTomogramsStar()
         self._writeOptimisationSet()
@@ -178,8 +213,90 @@ class WarpExportParticles(WarpBasePipeline):
             )
         return tomoTable
 
+    ORIGIN_COORDINATES, ORIGIN_POPULATION = '0', '1'
+
+    def _populationInput(self):
+        """ Population file given to export the particles of an M species
+        (with the poses and the tilt series refined by M), or '' when the
+        particles come from coordinates ('particles_origin').
+
+        Jobs saved before 'particles_origin' existed do not have it: they
+        export from the population if one was given.
+        """
+        population = str(self._args.get('input_population', '') or '').strip()
+        origin = str(self._args.get('particles_origin', '') or '').strip()
+        if not origin:
+            return population
+        if origin != self.ORIGIN_POPULATION:
+            return ''
+        if not population:
+            raise Exception("Missing required parameter 'input_population' "
+                            "(M population).")
+        return population
+
+    def _populationSpeciesParticles(self):
+        """ Project path of the particles file of the input species. """
+        population = self._populationInput()
+        if not self.project.exists(population):
+            raise Exception(f"Input population not found: {population}")
+        speciesFile = m_species.species_file(
+            self.project.join(population), self._args.get('input_species', ''))
+        ptsFile = m_species.particles_file(speciesFile)
+        if not os.path.exists(ptsFile):
+            raise Exception(f"Particles of the species not found: {ptsFile}")
+        return self.toProjectPath(ptsFile)
+
+    def _populationSourceFolder(self, tomoTable):
+        """ Warp folder of the population source that holds the input
+        tomograms: m/sources/<name>, with the tilt series refined by M. """
+        wanted = {os.path.basename(row.wrpTomostar)[:-len('.tomostar')]
+                  for row in tomoTable}
+        try:
+            name, folder, found = m_species.choose_source(
+                m_species.population_sources(
+                    self.project.join(self._populationInput())), wanted)
+        except Exception:
+            raise Exception(
+                f"No source of the population {self._populationInput()} has "
+                f"the tilt series of {self._inputTomogramsStar}.")
+        self.log(f"Population source: {Color.green(name)} "
+                 f"({len(found)} of {len(wanted)} input tomograms)")
+        return folder
+
+    def _readSpeciesParticlesTable(self, particlesStar):
+        """ Particles of the M species in the input tomograms, as a table
+        with rlnTomoName, rlnCoordinateX/Y/Z (pixels of the tomogram) and
+        the angles. M stores the positions in Angstroms from the corner of
+        the tomogram, the same origin as Warp's pixel coordinates. """
+        if self._speciesTable is not None:
+            return self._speciesTable
+        tomoTable = self._validateTomogramsStar(self._inputTomogramsStar)
+        tomoLookup = self._buildTomoLookup(tomoTable)
+        species = m_species.SpeciesParticles(self.project.join(particlesStar))
+        table = Table(['rlnTomoName'] + WARP_COORD_COLUMNS
+                      + ['rlnAngleRot', 'rlnAngleTilt', 'rlnAnglePsi'])
+        for _i, name, xyz, angles, _subset in species.rows():
+            tomoRow = tomoLookup.get(self._normalizeTomoName(name))
+            if tomoRow is None:
+                continue  # tilt series of another source of the population
+            ps = RelionStar.getTomoPixelSize(tomoRow)
+            table.addRowValues(
+                rlnTomoName=tomoRow.rlnTomoName,
+                rlnCoordinateX=xyz[0] / ps, rlnCoordinateY=xyz[1] / ps,
+                rlnCoordinateZ=xyz[2] / ps,
+                rlnAngleRot=angles[0], rlnAngleTilt=angles[1],
+                rlnAnglePsi=angles[2])
+        self.log(f"Species particles in the input tomograms: "
+                 f"{Color.green(len(table))} of {len(species)} "
+                 f"({species.samples} temporal sample(s))")
+        self._speciesTable = table
+        return table
+
     def _resolveCoordinatesInput(self):
         """Resolve coordinates input to particles STAR and optional linked tomograms."""
+        if self._populationInput():
+            return self._populationSpeciesParticles(), None, None
+
         inCoords = self._args.get('input_coordinates', '')
         if not inCoords:
             raise Exception("Missing required parameter 'input_coordinates'.")
@@ -234,6 +351,8 @@ class WarpExportParticles(WarpBasePipeline):
         return tomoTable, particlesStar
 
     def _readParticlesTable(self, particlesStar):
+        if self._populationInput():
+            return self._readSpeciesParticlesTable(particlesStar)
         absPath = self.project.join(particlesStar)
         if not RelionStar.isTomoParticles(absPath):
             raise Exception(
@@ -425,10 +544,24 @@ class WarpExportParticles(WarpBasePipeline):
                 f"Could not read 'global' table from {self._inputTomogramsStar}"
             )
 
+        # Spherical aberration that Warp wrote for the particles of each
+        # tomogram: not the one of the input after M refined it
+        tomoCs = self._exportedCs()
+        refinedCs = 0
         filtered = Table(inputTable.getColumnNames())
         for row in inputTable:
-            if self._normalizeTomoName(row.rlnTomoName) in subsetNames:
+            name = self._normalizeTomoName(row.rlnTomoName)
+            if name in subsetNames:
+                cs = tomoCs.get(name)
+                if (cs is not None and hasattr(row, 'rlnSphericalAberration')
+                        and abs(cs - float(row.rlnSphericalAberration)) > 1e-4):
+                    row = row._replace(rlnSphericalAberration=cs)
+                    refinedCs += 1
                 filtered.addRow(row)
+        if refinedCs:
+            self.log(f"Spherical aberration of {Color.green(refinedCs)} "
+                     f"tomograms set to the one of their exported particles "
+                     f"(refined by M).")
 
         if not len(filtered):
             raise Exception(
@@ -456,6 +589,16 @@ class WarpExportParticles(WarpBasePipeline):
                 sfOut.writeTable(tableName, table, computeFormat='left')
 
         return outputStar
+
+    def _exportedCs(self):
+        """ {normalized tomogram name: Cs} of the exported particles. """
+        ptsFn = self.join('particles.star')
+        if not os.path.exists(ptsFn):
+            return {}
+        tables = StarFile.getTablesDict(ptsFn)
+        tomoCs = particles_cs_by_tomogram(
+            tables.get('optics'), tables.get('particles'))
+        return {self._normalizeTomoName(n): cs for n, cs in tomoCs.items()}
 
     def _writeOptimisationSet(self):
         iosFn = self.join('optimisation_set.star')
@@ -580,6 +723,50 @@ class WarpExportParticles(WarpBasePipeline):
         # Let's make a backup of the original particles.star file
         shutil.copy(ptsFn, ptsFn.replace('.star', '_original.star'))
         shutil.move(starFnOut, ptsFn)
+
+    def _writeWarpRelionSet(self):
+        """ Keep the RELION set written by Warp as warp_particles.star,
+        warp_tomograms.star and warp_optimisation_set.star, only with the
+        paths made relative to the project. Unlike our tomograms.star (copied
+        from the input tomograms), the tilt series of this set are described
+        with the alignment and CTF that Warp used to extract the particles.
+        Its coordinates and defocus refer to the volume defined in
+        warp_tomograms.star, so the three files must be used together.
+        """
+        warpTomoFn = self.join('particles_tomograms.star')
+        warpPtsFn = self.join('particles_original.star')
+        if not (os.path.exists(warpTomoFn) and os.path.exists(warpPtsFn)):
+            return
+
+        def _out(name):
+            return self.join(f'{WARP_SET_PREFIX}{name}.star')
+
+        def _rewrite(fnIn, fnOut, pathLabels):
+            with StarFile(fnIn) as sf, StarFile(fnOut, 'w') as sfOut:
+                sfOut.writeTimeStamp()
+                for tn in sf.getTableNames():
+                    table = sf.getTable(tn, guessType=False)
+                    labels = [c for c in pathLabels
+                              if c in table.getColumnNames()]
+                    newTable = Table(table.getColumnNames())
+                    for row in table:
+                        rowDict = row._asdict()
+                        for label in labels:
+                            rowDict[label] = self.join(rowDict[label])
+                        newTable.addRowValues(**rowDict)
+                    sfOut.writeTable(tn, newTable, computeFormat='right',
+                                     singleRow=(tn == 'general'))
+
+        _rewrite(warpPtsFn, _out('particles'), ['rlnImageName', 'rlnCtfImage'])
+        _rewrite(warpTomoFn, _out('tomograms'), ['rlnTomoTiltSeriesName'])
+
+        values = {'rlnTomoParticlesFile': _out('particles'),
+                  'rlnTomoTomogramsFile': _out('tomograms')}
+        with StarFile(_out('optimisation_set'), 'w') as sfOut:
+            sfOut.writeTable('optimisation_set', Table.fromDict(values),
+                             timeStamp=True)
+        self.log(f"RELION set as written by Warp: "
+                 f"{Color.bold(_out('optimisation_set'))}")
 
     def _removeUnusedWarpOutputs(self):
         """Remove Warp outputs that are not needed downstream."""

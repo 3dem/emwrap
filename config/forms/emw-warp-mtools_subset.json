@@ -1,0 +1,53 @@
+{
+  "name": "emw-warp-mtools_subset",
+  "help": "Removes particles from a species of an M population, keeping only the ones you selected.\n\n*When to use it*: after classifying in RELION the particles of an M population, to continue in M with the good classes only.\n\n*The steps*:\n1. Warp Particles Export, with 'Particles from: M population'.\n2. RELION 3D classification *without alignment*, and selection of the good classes.\n3. This job, with the population and the selected particles.\n4. Warp MCore Refine on the population of this job.\n\n*What you get*: a copy of the population where the species has only the selected particles. Their poses and the tilt series are untouched, so M continues from where it was; the next M job rebuilds the maps. The input job is not modified.\n\n*Keep in mind*: the particles are recognised by their position, so the classification must not move them (no alignment). The job stops if more than 1% of the selected particles are not found.",
+  "sections": [
+    {
+      "label": "Subset species",
+      "params": [
+        {
+          "name": "subset_species.population",
+          "label": "Population:",
+          "paramClass": "PathParam",
+          "pointerClass": "WarpPopulation",
+          "help": "Required. The population with the species to subset: the .population file of an M job. It is copied into this job."
+        },
+        {
+          "name": "subset_species.species",
+          "label": "Species (if several):",
+          "paramClass": "StringParam",
+          "allowsEmpty": true,
+          "help": "Only needed if the population has several species: the name of the one the selected particles belong to. Leave it empty otherwise. The other species are not changed."
+        },
+        {
+          "name": "input_particles",
+          "label": "Particles to keep:",
+          "paramClass": "PathParam",
+          "pointerClass": "TomoCoordinates",
+          "help": "Required. The selected particles: the optimisation_set.star of the RELION selection (particles exported from this population and classified without alignment)."
+        },
+        {
+          "name": "input_tomograms",
+          "label": "Tomograms (optional):",
+          "paramClass": "PathParam",
+          "pointerClass": "Tomograms",
+          "allowsEmpty": true,
+          "help": "Leave it empty when 'Particles to keep' is an optimisation set (usual case).\n\nOnly needed if it is a particles.star: the tomograms.star of those particles, to locate them in the population."
+        }
+      ]
+    },
+    {
+      "label": "Compute",
+      "params": [
+        {
+          "name": "gpus",
+          "label": "No GPU",
+          "default": "0",
+          "paramClass": "StringParam",
+          "help": "Hidden parameter: this job does not use GPUs.",
+          "condition": "false"
+        }
+      ]
+    }
+  ]
+}
