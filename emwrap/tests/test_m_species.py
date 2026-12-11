@@ -172,6 +172,77 @@ class TestMSpecies(unittest.TestCase):
             self.assertEqual(f.read(), g.read())
 
 
+class TestExportFromSource(unittest.TestCase):
+    """ An export from a population takes the particles of one source. """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.m = os.path.join(self.tmp.name, 'm')
+        os.makedirs(os.path.join(self.m, 'species', 'Nuc_bbbb2222'))
+        self.population = os.path.join(self.m, 'Test.population')
+        with open(self.population, 'w') as f:
+            f.write(POPULATION)
+        self.particles = os.path.join(self.m, 'species', 'Nuc_bbbb2222',
+                                      'Nuc_particles.star')
+        with open(self.particles, 'w') as f:
+            f.write(HEADER + ''.join(ROWS))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _source(self, name, tiltSeries):
+        folder = os.path.join(self.m, 'sources', name, 'warp_tomostar')
+        os.makedirs(folder)
+        for ts in tiltSeries:
+            open(os.path.join(folder, f'{ts}.tomostar'), 'w').close()
+
+    def _job(self, tiltSeries):
+        from collections import namedtuple
+        from emwrap.warp.warp_export_particles import WarpExportParticles
+        Tomo = namedtuple('Tomo', ['rlnTomoName', 'wrpTomostar',
+                                   'rlnTomoTiltSeriesPixelSize',
+                                   'rlnTomoTomogramBinning'])
+        tomograms = [Tomo(ts, f'warp_tomostar/{ts}.tomostar', 2.0, 5.0)
+                     for ts in tiltSeries]
+        job = WarpExportParticles.__new__(WarpExportParticles)
+        job._args = {'particles_origin': '1',
+                     'input_population': self.population}
+        job.project = type('P', (), {'join': staticmethod(lambda p: p)})
+        job._inputTomogramsStar = 'WarpCtfRec/job001/tomograms.star'
+        job._validateTomogramsStar = lambda star: tomograms
+        job._speciesTable = job._source = None
+        self.logs = []
+        job.log = self.logs.append
+        return job
+
+    def test_particles_of_the_source(self):
+        self._source('A', ['ts1', 'ts3'])
+        self._source('B', ['ts2'])
+        job = self._job(['ts1', 'ts2', 'ts3'])
+        table = job._readSpeciesParticlesTable(self.particles)
+        # ts2 is an input tomogram, but of the source that is not exported
+        self.assertEqual([r.rlnTomoName for r in table], ['ts1', 'ts1'])
+        self.assertEqual([r.rlnCoordinateX for r in table], [10.0, 50.0])
+        self.assertEqual(os.path.basename(job._populationSource(None)[0]), 'A')
+        self.assertTrue(any('WARNING: 2 particles of 1 input tomograms'
+                            in str(m) for m in self.logs))
+
+    def test_all_in_one_source(self):
+        self._source('A', ['ts1', 'ts2'])
+        job = self._job(['ts1', 'ts2'])
+        table = job._readSpeciesParticlesTable(self.particles)
+        self.assertEqual(len(table), 4)
+        self.assertFalse(any('WARNING' in str(m) for m in self.logs))
+
+    def test_source_error_keeps_the_cause(self):
+        self._source('A', ['ts7'])
+        job = self._job(['ts1'])
+        with self.assertRaises(Exception) as ctx:
+            job._readSpeciesParticlesTable(self.particles)
+        self.assertIn("None of the input tilt series is in the source 'A'",
+                      str(ctx.exception))
+
+
 class TestExportedOptics(unittest.TestCase):
     """ Spherical aberration of the tomograms of an export (refined by M). """
 
@@ -190,8 +261,8 @@ class TestExportedOptics(unittest.TestCase):
         self.assertEqual(population(particles_origin='0'), '')
         with self.assertRaises(Exception):
             population(particles_origin='1')
-        # Jobs saved before the choice existed
-        self.assertEqual(population(input_population=pop), pop)
+        # Without the choice (jobs saved before it existed): coordinates
+        self.assertEqual(population(input_population=pop), '')
         self.assertEqual(population(), '')
 
     def test_cs_by_tomogram(self):

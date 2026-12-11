@@ -16,7 +16,7 @@
 
 import os
 import shutil
-from collections import defaultdict
+from collections import defaultdict, Counter
 
 from emtools.utils import Color
 from emtools.metadata import StarFile, Table, RelionStar
@@ -95,6 +95,7 @@ class WarpExportParticles(WarpBasePipeline):
         self._exportedParticleLookup = {}
         self._tomoLookup = {}
         self._speciesTable = None
+        self._source = None
 
         if not self._register_output_only():
             self._export()
@@ -119,7 +120,7 @@ class WarpExportParticles(WarpBasePipeline):
         warpFolder = os.path.dirname(os.path.dirname(warpPath))
         if self._populationInput():
             # Tilt series as refined by M, not the ones of the reconstruction
-            warpFolder = self._populationSourceFolder(tomoTable)
+            warpFolder, _ = self._populationSource(tomoTable)
 
         total_pts, total_tomograms = self._buildAllCoordinates(particlesTable, tomoTable)
         self.log(f"Exporting {Color.green(total_pts)} particles "
@@ -224,15 +225,11 @@ class WarpExportParticles(WarpBasePipeline):
     def _populationInput(self):
         """ Population file given to export the particles of an M species
         (with the poses and the tilt series refined by M), or '' when the
-        particles come from coordinates ('particles_origin').
-
-        Jobs saved before 'particles_origin' existed do not have it: they
-        export from the population if one was given.
+        particles come from coordinates ('particles_origin', also when it
+        is not given: a population left in its field is not used).
         """
         population = str(self._args.get('input_population', '') or '').strip()
         origin = str(self._args.get('particles_origin', '') or '').strip()
-        if not origin:
-            return population
         if origin != self.ORIGIN_POPULATION:
             return ''
         if not population:
@@ -252,22 +249,27 @@ class WarpExportParticles(WarpBasePipeline):
             raise Exception(f"Particles of the species not found: {ptsFile}")
         return self.toProjectPath(ptsFile)
 
-    def _populationSourceFolder(self, tomoTable):
-        """ Warp folder of the population source that holds the input
-        tomograms: m/sources/<name>, with the tilt series refined by M. """
-        wanted = {os.path.basename(row.wrpTomostar)[:-len('.tomostar')]
-                  for row in tomoTable}
-        try:
-            name, folder, found = m_species.choose_source(
-                m_species.population_sources(
-                    self.project.join(self._populationInput())), wanted)
-        except Exception:
-            raise Exception(
-                f"No source of the population {self._populationInput()} has "
-                f"the tilt series of {self._inputTomogramsStar}.")
-        self.log(f"Population source: {Color.green(name)} "
-                 f"({len(found)} of {len(wanted)} input tomograms)")
-        return folder
+    def _populationSource(self, tomoTable):
+        """ Source of the population that holds the input tomograms: its
+        Warp folder (m/sources/<name>, with the tilt series refined by M)
+        and the names of the input tilt series that it has. Only their
+        particles are exported: a job exports from one Warp folder. """
+        if self._source is None:
+            wanted = {self._normalizeTomoName(row.wrpTomostar)
+                      for row in tomoTable}
+            try:
+                name, folder, found = m_species.choose_source(
+                    m_species.population_sources(
+                        self.project.join(self._populationInput())), wanted)
+            except Exception as e:
+                raise Exception(
+                    f"No source of the population {self._populationInput()} "
+                    f"could be used for the tilt series of "
+                    f"{self._inputTomogramsStar}: {e}") from e
+            self.log(f"Population source: {Color.green(name)} "
+                     f"({len(found)} of {len(wanted)} input tomograms)")
+            self._source = (folder, found)
+        return self._source
 
     def _readSpeciesParticlesTable(self, particlesStar):
         """ Particles of the M species in the input tomograms, as a table
@@ -278,13 +280,21 @@ class WarpExportParticles(WarpBasePipeline):
             return self._speciesTable
         tomoTable = self._validateTomogramsStar(self._inputTomogramsStar)
         tomoLookup = self._buildTomoLookup(tomoTable)
+        _, inSource = self._populationSource(tomoTable)
         species = m_species.SpeciesParticles(self.project.join(particlesStar))
         table = Table(['rlnTomoName'] + WARP_COORD_COLUMNS
                       + ['rlnAngleRot', 'rlnAngleTilt', 'rlnAnglePsi'])
+        otherSource = Counter()
         for _i, name, xyz, angles, _subset in species.rows():
-            tomoRow = tomoLookup.get(self._normalizeTomoName(name))
+            name = self._normalizeTomoName(name)
+            tomoRow = tomoLookup.get(name)
             if tomoRow is None:
-                continue  # tilt series of another source of the population
+                continue  # not one of the input tomograms
+            if name not in inSource:
+                # Input tomogram of another source of the population: its
+                # tilt series refined by M are not the ones of this export
+                otherSource[name] += 1
+                continue
             ps = RelionStar.getTomoPixelSize(tomoRow)
             table.addRowValues(
                 rlnTomoName=tomoRow.rlnTomoName,
@@ -295,6 +305,12 @@ class WarpExportParticles(WarpBasePipeline):
         self.log(f"Species particles in the input tomograms: "
                  f"{Color.green(len(table))} of {len(species)} "
                  f"({species.samples} temporal sample(s))")
+        if otherSource:
+            self.log(f"WARNING: {sum(otherSource.values())} particles of "
+                     f"{len(otherSource)} input tomograms are not exported: "
+                     f"their tilt series are in another source of the "
+                     f"population (one job per source is needed), e.g. "
+                     f"{', '.join(sorted(otherSource)[:3])}")
         self._speciesTable = table
         return table
 
@@ -764,7 +780,9 @@ class WarpExportParticles(WarpBasePipeline):
     def _writeWarpRelionSet(self):
         """ Keep the RELION set written by Warp as warp_particles.star,
         warp_tomograms.star and warp_optimisation_set.star, only with the
-        paths made relative to the project. The tilt series of this set are
+        paths made relative to the project: none of the corrections of
+        optimisation_set.star is applied to it (tomogram names, centered
+        coordinates, rlnTomoTiltSeriesPixelSize). The tilt series of this set are
         described by Warp itself, with the alignment and CTF that it used to
         extract the particles (our tomograms.star describes the ones of the
         input tomograms or, from an M population, the ones refined by M
