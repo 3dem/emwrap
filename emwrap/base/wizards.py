@@ -975,3 +975,194 @@ class MaskSegAdaptor(MaskDrawAdaptor):
             raise WizardError("The training uses the masks of the input tomograms: set "
                               "'Draw the training masks?' to Yes to draw or accept them.")
         return MaskDrawAdaptor.toWizard(self, params)
+
+
+class ManualPickWizard(Wizard):
+    """ Pick particles by hand on tomograms (see emwrap.base.manual_pick):
+    the tomograms of the input set, each one shown in emflow's VolumeViewer;
+    the user clicks the particles, centers them on the three sections and
+    gives each one a label and whether it is a confident pick. The wizard
+    only picks and checks the picks: the set is written by the job.
+
+    Inputs (from the adaptor):
+        tomograms: tomograms.star (required), or an optimisation_set.star
+            (TomoCoordinates / TomoParticles): its tomograms, and its
+            particles as the starting picks when there are no picks yet
+        picks: the rows of the picks table (manual_pick.COLUMNS)
+        diameter: of the particle (A), the size of the marker of a pick; it
+            can be changed in the UI, and OK gives it back
+        labels: the labels a pick can have (a comma separated list)
+        reference: another coordinates set (optimisation_set.star, optional)
+            shown over the tomograms while picking
+
+    Data: tomograms, in the order of the set (tomogram_items; 'coordinates'
+        is the reference set, or None), diameter (A), labels (a list),
+        startedFrom (the input set when its particles are the starting
+        picks, else None) and draftKey (of the project and the input, for
+        the draft the UI keeps).
+    Inputs / outputs of the UI: picks, {tomoName: [{x, y, z (voxels, see
+        manual_pick), label ('' without one), confident (bool)}]}, and
+        diameter (A, above 0; without it in the outputs: that of the inputs).
+    """
+    ui = 'ManualPickWizard'
+    label = 'Pick particles'
+
+    def _settings(self, inputs):
+        """ The diameter (A), the labels and the reference set of the
+        inputs, validated. """
+        from .manual_pick import parse_labels, DEFAULT_LABELS
+
+        diameter = to_float(inputs.get('diameter'))
+        if diameter is None or not diameter > 0:
+            raise WizardError("Set the particle diameter (A, above 0) before opening "
+                              "the wizard: it is the size of the marker of a pick.")
+        labels = inputs.get('labels')
+        try:
+            labels = parse_labels(DEFAULT_LABELS if labels is None else labels)
+        except ValueError as e:
+            raise WizardError(e.args[0])
+        reference = str(inputs.get('reference') or '').strip() or None
+        if reference:
+            if not os.path.exists(self.join(reference)):
+                raise WizardError(f"The reference coordinates were not found: {reference}")
+            if not RelionStar.isTomoOptimisationSet(self.join(reference)):
+                raise WizardError(f"The reference coordinates should be a coordinates or "
+                                  f"particles set (optimisation_set.star): {reference}")
+        return diameter, labels, reference
+
+    def _checked(self, name, picks, dims, labels, warnings):
+        """ The picks of a tomogram that are in its box, with a label of the
+        list (else without one); what was changed goes to the warnings. """
+        from .manual_pick import in_box
+
+        inside = [p for p in picks if in_box(p, dims)]
+        if len(inside) < len(picks):
+            n = len(picks) - len(inside)
+            warnings.append(f"{name}: {n} pick{'s' if n > 1 else ''} outside the tomogram "
+                            f"left out.")
+        unknown = sorted({p['label'] for p in inside if p['label'] and p['label'] not in labels})
+        if unknown:
+            warnings.append(f"{name}: label{'s' if len(unknown) > 1 else ''} "
+                            f"{', '.join(unknown)} not in the labels of the job, removed "
+                            f"from the picks.")
+            inside = [dict(p, label=p['label'] if p['label'] in labels else '')
+                      for p in inside]
+        return inside
+
+    def prepare(self, inputs):
+        from .mask_draw import tomograms_star, tomogram_rows
+        from .manual_pick import parse_picks, starting_picks
+
+        if not inputs.get('tomograms'):
+            raise WizardError("Select the input tomograms before opening the wizard.")
+        if not os.path.exists(self.join(inputs['tomograms'])):
+            raise WizardError(f"The input tomograms were not found: {inputs['tomograms']}")
+        try:
+            tomoStar, coordinates = tomograms_star(inputs['tomograms'], self.join)
+        except ValueError as e:
+            raise WizardError(str(e))
+        star = self.join(tomoStar)
+        if not os.path.exists(star):
+            raise WizardError(f"The tomograms of the input were not found: {tomoStar}")
+        diameter, labels, reference = self._settings(inputs)
+        tomograms, warnings, _ = tomogram_items(self.join, star, reference)
+        if not tomograms:
+            raise WizardError("The input set has no tomograms to show.")
+        byName = {t['name']: t for t in tomograms}
+
+        picks, startedFrom = {}, None
+        rows = inputs.get('picks') or []
+        if not rows and coordinates:
+            # No picks yet: those of the input set
+            try:
+                picks, w = starting_picks(coordinates, tomogram_rows(star)[0], self.join)
+            except Exception as e:
+                raise WizardError(f"The particles of {coordinates} can not be read: {e}")
+            warnings += w
+            startedFrom = coordinates
+        for row in rows:
+            name = str(row.get('tomo') or '').strip()
+            if name not in byName:
+                warnings.append(f"The picks of {name or '(no name)'} are left out: not a "
+                                f"tomogram of the input.")
+                continue
+            try:
+                picks[name] = picks.get(name, []) + parse_picks(row.get('picks'))
+            except ValueError as e:
+                warnings += [f"{name}: {m}" for m in e.args[0]]
+                warnings.append(f"The picks of {name} are left out.")
+        shown = {}
+        for t in tomograms:
+            checked = self._checked(t['name'], picks.get(t['name']) or [], t['dimensions'],
+                                    labels, warnings)
+            if checked:
+                shown[t['name']] = checked
+        hidden = [n for n in picks if n not in byName and picks[n]]
+        if hidden:
+            warnings.append(f"The picks of {len(hidden)} tomogram{'s' if len(hidden) > 1 else ''} "
+                            f"that can not be shown are left out: {', '.join(hidden[:10])}"
+                            + (' ...' if len(hidden) > 10 else ''))
+        return {'inputs': {'picks': shown, 'diameter': diameter},
+                'data': {'tomograms': tomograms, 'diameter': diameter, 'labels': labels,
+                         'startedFrom': startedFrom,
+                         'draftKey': f"{self.project.path}|{inputs['tomograms']}"},
+                'warnings': warnings}
+
+    def finalize(self, outputs, prepared):
+        from .manual_pick import parse_picks, check_picks, picks_row
+
+        picks = outputs.get('picks') or {}
+        data = prepared['data']
+        byName = {t['name']: t for t in data['tomograms']}
+        errors = [f"{name}: not a tomogram of the input." for name in picks
+                  if name not in byName and picks[name]]
+        # The diameter set in the UI (the size of the marker tried there)
+        diameter = data['diameter']
+        if outputs.get('diameter') is not None:
+            diameter = to_float(outputs['diameter'])
+            if diameter is None or not diameter > 0:
+                errors.append("The particle diameter should be above 0 (A).")
+            else:
+                diameter = round(diameter, 2)
+        rows = []
+        for t in data['tomograms']:
+            name = t['name']
+            if not picks.get(name):
+                continue
+            try:
+                tomoPicks = parse_picks(picks[name])
+            except ValueError as e:
+                errors += [f"{name}: {m}" for m in e.args[0]]
+                continue
+            found = check_picks(name, tomoPicks, t['dimensions'], data['labels'])
+            if found:
+                errors += found
+            elif tomoPicks:
+                rows.append(picks_row(name, tomoPicks))
+        if errors:
+            raise WizardError(errors)
+        return {'outputs': {'picks': rows, 'diameter': diameter},
+                'warnings': [] if rows else ["No particle was picked."]}
+
+
+class ManualPickAdaptor(WizardAdaptor):
+    """ emw-manual-pick <-> ManualPickWizard. The picks are the rows of the
+    'picks' TableParam (a JSON list in the form values); the particle
+    diameter set in the wizard goes back to 'particle_diameter'. """
+    wizard = ManualPickWizard
+
+    def toWizard(self, params):
+        from .mask_draw import read_table_rows
+        try:
+            picks = read_table_rows(params.get('picks'))
+        except ValueError:
+            self.warnings.append("The picks of the form are not valid, starting "
+                                 "without them.")
+            picks = []
+        return {'tomograms': params.get('input_tomograms'), 'picks': picks,
+                'diameter': params.get('particle_diameter'),
+                'labels': params.get('labels'),
+                'reference': params.get('reference_coordinates')}
+
+    def fromWizard(self, outputs, params):
+        return {'picks': outputs['picks'], 'particle_diameter': outputs['diameter']}
