@@ -1,0 +1,244 @@
+# **************************************************************************
+# *
+# * Authors:      Daniel Marchan Torres (danielmarchan3@gmail.com)
+# *
+# * This program is free software; you can redistribute it and/or modify
+# * it under the terms of the GNU General Public License as published by
+# * the Free Software Foundation; either version 3 of the License, or
+# * (at your option) any later version.
+# *
+# **************************************************************************
+
+""" Tilt series of Warp XML files written in the RELION data model. """
+
+import os
+import tempfile
+import unittest
+
+from emtools.metadata import StarFile, Table
+
+from emwrap.warp import relion_convert as rc
+
+
+def _grid(name, values):
+    nodes = ''.join(f'<Node X="0" Y="0" Z="{i}" Value="{v}" />'
+                    for i, v in enumerate(values))
+    return (f'<{name} Width="1" Height="1" Depth="{len(values)}">'
+            f'{nodes}</{name}>')
+
+
+def _xml(path, defocus, delta, angle):
+    with open(path, 'w') as f:
+        f.write('<TiltSeries>' + _grid('GridCTF', defocus)
+                + _grid('GridCTFDefocusDelta', delta)
+                + _grid('GridCTFDefocusAngle', angle) + '</TiltSeries>')
+
+
+def _write(path, tableName, columns, rows):
+    table = Table(columns)
+    for row in rows:
+        table.addRowValues(*row)
+    with StarFile(path, 'w') as sf:
+        sf.writeTable(tableName, table)
+
+
+TS_COLUMNS = ['rlnMicrographName', 'rlnTomoYTilt', 'rlnDefocusU',
+              'rlnDefocusV', 'rlnDefocusAngle', 'rlnCtfAstigmatism',
+              'rlnTomoDeformationCoefficients']
+
+
+class FakePipeline:
+    """ Runs a fake converter: writes the files that the real one would. """
+    def __init__(self, project):
+        self.project = project
+        self.commands = []
+
+    def get_launcher(self, program):
+        return f'{program}.sh'
+
+    def log(self, *args, **kwargs):
+        pass
+
+    def batch_execute(self, label, batch, args, launcher=None):
+        self.commands.append((label, dict(args), launcher))
+        outputStar = args['--output-star']
+        tsFolder = os.path.join(os.path.dirname(outputStar), 'tilt_series')
+        os.makedirs(tsFolder, exist_ok=True)
+        table = StarFile.getTableFromFile('global', args['--input-star'],
+                                          guessType=False)
+        rows = []
+        for row in table:
+            tsStar = os.path.join(tsFolder, f'{row.rlnTomoName}.star')
+            _write(tsStar, row.rlnTomoName, TS_COLUMNS, [
+                (os.path.join(self.project, 'frames/a.mrc'), '60.0',
+                 '1.0', '2.0', '3.0', '1.0', '[0.5,-0.25]'),
+                (os.path.join(self.project, 'frames/b.mrc'), '-57.0',
+                 '1.0', '2.0', '3.0', '1.0', '[0.1,0.2]')])
+            rows.append((row.rlnTomoName, tsStar, '3', '3', 'spline'))
+        _write(outputStar, 'global',
+               ['rlnTomoName', rc.TS_STAR_COLUMN] + rc.DEFORMATION_COLUMNS,
+               rows)
+
+    def _relative(self, values):
+        return {k: (os.path.relpath(v, self.project)
+                    if isinstance(v, str) and os.path.isabs(v) else v)
+                for k, v in values.items()}
+
+    relativizePaths = _relative
+
+    def relativizeStar(self, starFile):
+        table = StarFile.getTableFromFile('global', starFile, guessType=False)
+        new = Table(table.getColumnNames())
+        for row in table:
+            new.addRowValues(**self._relative(row._asdict()))
+        with StarFile(starFile, 'w') as sf:
+            sf.writeTable('global', new)
+
+
+class FakeBatch:
+    def __init__(self, path):
+        self.path = path
+
+    def join(self, *p):
+        return os.path.join(self.path, *p)
+
+
+class TestXmlDefocus(unittest.TestCase):
+    def test_defocus(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fn = os.path.join(tmp, 'TS_1.xml')
+            _xml(fn, [2.5, 2.6], [0.2, 0.1], [2.0, -11.4])
+            u, v, angle = rc.xml_defocus(fn, 2)
+            # Warp: micrometers, U and V = defocus +- half the astigmatism
+            for value, expected in zip(u + v, [26000, 26500, 24000, 25500]):
+                self.assertAlmostEqual(value, expected, places=3)
+            self.assertEqual(angle, [2.0, -11.4])
+            # A single value is the one of every tilt
+            _xml(fn, [2.5], [0.2], [2.0])
+            u, v, angle = rc.xml_defocus(fn, 3)
+            self.assertEqual(len(u), 3)
+            self.assertAlmostEqual(v[2], 24000, places=3)
+            # Not one value per tilt, or no CTF grids: nothing to write
+            _xml(fn, [2.5, 2.6], [0.2, 0.1], [2.0, 2.0])
+            self.assertIsNone(rc.xml_defocus(fn, 3))
+            with open(fn, 'w') as f:
+                f.write('<TiltSeries></TiltSeries>')
+            self.assertIsNone(rc.xml_defocus(fn, 2))
+
+
+class TestConvertedTable(unittest.TestCase):
+    def _table(self):
+        table = Table(TS_COLUMNS)
+        table.addRowValues('a.mrc', '60.0', '1.0', '2.0', '3.0', '1.0', '[0.5]')
+        table.addRowValues('b.mrc', '-57.0', '1.0', '2.0', '3.0', '1.0', '[0.1]')
+        return table
+
+    def test_tilt_sign(self):
+        rows = list(rc.fix_converted_table(self._table()))
+        self.assertEqual([float(r.rlnTomoYTilt) for r in rows], [-60.0, 57.0])
+        # Nothing else changes
+        self.assertEqual(rows[0].rlnDefocusU, '1.0')
+        self.assertEqual(rows[1].rlnTomoDeformationCoefficients, '[0.1]')
+
+    def test_defocus(self):
+        defocus = ([26000.0, 26500.0], [24000.0, 25500.0], [2.0, -11.4])
+        rows = list(rc.fix_converted_table(self._table(), defocus=defocus))
+        self.assertEqual([float(r.rlnDefocusU) for r in rows], [26000, 26500])
+        self.assertEqual([float(r.rlnDefocusV) for r in rows], [24000, 25500])
+        self.assertEqual([float(r.rlnDefocusAngle) for r in rows], [2.0, -11.4])
+        self.assertEqual([float(r.rlnCtfAstigmatism) for r in rows], [2000, 1000])
+        with self.assertRaises(ValueError):
+            rc.fix_converted_table(self._table(), defocus=([1.0], [1.0], [0.0]))
+
+    def test_no_tilt_column(self):
+        with self.assertRaises(ValueError):
+            rc.fix_converted_table(Table(['rlnMicrographName']))
+
+
+class TestRefinedTiltSeries(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.project = os.path.realpath(self._tmp.name)
+        self.cwd = os.getcwd()
+        os.chdir(self.project)
+        self.job = 'WarpReconstruct/job002'
+        os.makedirs(self.job)
+        os.makedirs('Rec/job001/warp_tiltseries')
+        self.xmlFolder = 'Rec/job001/warp_tiltseries'
+        _xml(f'{self.xmlFolder}/TS_1.xml', [2.5, 2.6], [0.2, 0.1], [2.0, -11.4])
+        _xml(f'{self.xmlFolder}/TS_2.xml', [2.5], [0.2], [2.0])
+        self.inputStar = 'Rec/job001/tomograms.star'
+        _write(self.inputStar, 'global',
+               ['rlnTomoName', rc.TS_STAR_COLUMN, 'rlnTomoHand'],
+               [(f'TS_{i}', f'Align/job000/tilt_series/TS_{i}.star', '-1')
+                for i in (1, 2, 3)])
+
+    def tearDown(self):
+        os.chdir(self.cwd)
+        self._tmp.cleanup()
+
+    def test_write_and_read(self):
+        pipeline = FakePipeline(self.project)
+        batch = FakeBatch(self.job)
+        star = rc.write_refined_tilt_series(
+            pipeline, batch, self.xmlFolder, self.inputStar, ['TS_1', 'TS_2'])
+        self.assertEqual(star, f'{self.job}/{rc.REFINED_STAR}')
+
+        # The converter of the Miss-Alignment environment, with only the
+        # tilt series asked for, and its input removed afterwards
+        label, args, launcher = pipeline.commands[0]
+        self.assertEqual(launcher, 'MISSALIGNMENT.sh')
+        self.assertIn('export', args)
+        self.assertTrue(os.path.isabs(args['--run-directory']))
+        self.assertFalse(os.path.exists(args['--input-star']))
+
+        refined = rc.refined_tilt_series(star)
+        self.assertEqual(sorted(refined), ['TS_1', 'TS_2'])
+        tsStar = f'{self.job}/tilt_series/TS_1.star'
+        self.assertEqual(refined['TS_1'], {
+            rc.TS_STAR_COLUMN: tsStar,
+            'rlnTomoDeformationGridSizeX': '3',
+            'rlnTomoDeformationGridSizeY': '3',
+            'rlnTomoDeformationType': 'spline'})
+
+        rows = list(StarFile.getTableFromFile('TS_1', tsStar, guessType=False))
+        self.assertEqual(rows[0].rlnMicrographName, 'frames/a.mrc')
+        self.assertEqual([float(r.rlnTomoYTilt) for r in rows], [-60.0, 57.0])
+        self.assertEqual([float(r.rlnDefocusU) for r in rows], [26000, 26500])
+        self.assertEqual(rows[0].rlnTomoDeformationCoefficients, '[0.5,-0.25]')
+        rows = list(StarFile.getTableFromFile(
+            'TS_2', f'{self.job}/tilt_series/TS_2.star', guessType=False))
+        self.assertEqual([float(r.rlnDefocusV) for r in rows], [24000, 24000])
+
+        # Columns of the tomograms.star: the missing ones are added
+        self.assertEqual(
+            rc.refined_columns(['rlnTomoName', rc.TS_STAR_COLUMN], refined),
+            ['rlnTomoName', rc.TS_STAR_COLUMN] + rc.DEFORMATION_COLUMNS)
+        columns = ['rlnTomoName', rc.TS_STAR_COLUMN] + rc.DEFORMATION_COLUMNS
+        self.assertEqual(rc.refined_columns(columns, refined), columns)
+        self.assertEqual(rc.refined_columns(columns, {}), columns)
+
+    def test_missing(self):
+        pipeline = FakePipeline(self.project)
+        with self.assertRaises(Exception):
+            rc.write_refined_tilt_series(
+                pipeline, FakeBatch(self.job), self.xmlFolder, self.inputStar,
+                ['TS_1', 'TS_9'])
+        self.assertEqual(rc.refined_tilt_series('nothing.star'), {})
+
+    def test_defocus_left(self):
+        """ Without a defocus per tilt in the XML file, the one of the
+        converter (the input) is kept. """
+        _xml(f'{self.xmlFolder}/TS_1.xml', [2.5, 2.6, 2.7], [0.2] * 3, [2.0] * 3)
+        pipeline = FakePipeline(self.project)
+        rc.write_refined_tilt_series(
+            pipeline, FakeBatch(self.job), self.xmlFolder, self.inputStar,
+            ['TS_1'])
+        rows = list(StarFile.getTableFromFile(
+            'TS_1', f'{self.job}/tilt_series/TS_1.star', guessType=False))
+        self.assertEqual([float(r.rlnDefocusU) for r in rows], [1.0, 1.0])
+        self.assertEqual([float(r.rlnTomoYTilt) for r in rows], [-60.0, 57.0])
+
+
+if __name__ == '__main__':
+    unittest.main()

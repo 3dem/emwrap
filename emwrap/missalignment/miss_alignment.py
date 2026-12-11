@@ -24,6 +24,7 @@ from emtools.metadata import Imod, RelionStar, StarFile, Table
 from emtools.utils import FolderManager
 
 from emwrap.warp.warp import WarpBasePipeline
+from emwrap.warp import relion_convert
 
 # from .utils import warp_xml_to_imod_xf, get_warp_movie_names
 
@@ -1237,97 +1238,16 @@ class MissAlignment(WarpBasePipeline):
     # ------------------------------------------------------------------
     # Output registration
     # ------------------------------------------------------------------
-    def _correct_warp_converted_tilt_series_stars(self, batch):
-        """Invert the RELION Y tilt in each Warp-converted tilt-series STAR.
-
-        relion-warp-convert writes absolute paths (we pass it absolute
-        arguments), they are also persisted relative to the project root
-        here (see relativizePaths), so each file is rewritten only once.
-        """
-        tilt_series_directory = batch.join('tilt_series')
-        individual_stars = sorted(glob(os.path.join(tilt_series_directory, '*.star')))
-
-        if not individual_stars:
-            raise FileNotFoundError(
-                'No individual tilt-series STAR files found in: '
-                f'{tilt_series_directory}'
-            )
-
-        for star_file in individual_stars:
-            table_name = os.path.splitext(os.path.basename(star_file))[0]
-            table = StarFile.getTableFromFile(table_name, star_file)
-
-            if table is None or len(table) == 0:
-                raise ValueError(
-                    f'Individual tilt-series STAR is empty or missing its '
-                    f'table for {table_name}: {star_file}'
-                )
-
-            if 'rlnTomoYTilt' not in table.getColumnNames():
-                raise ValueError(
-                    f'{table_name}: individual tilt-series STAR is missing '
-                    'rlnTomoYTilt'
-                )
-
-            corrected_table = Table(table.getColumnNames())
-            for row in table:
-                row_dict = self.relativizePaths(row._asdict())
-                row_dict['rlnTomoYTilt'] = -float(row_dict['rlnTomoYTilt'])
-                corrected_table.addRowValues(**row_dict)
-
-            self.write_ts_table(table_name, corrected_table, star_file)
-
-        self.log(
-            f'Corrected rlnTomoYTilt in {len(individual_stars)} '
-            'Warp-converted tilt-series STAR file(s).'
-        )
-
     def _run_relion_warp_convert_export(self, batch, run_directory):
-        """Export MissAlignment XML results using relion-warp-convert."""
+        """Export MissAlignment XML results using relion-warp-convert.
+
+        The per-tilt-series STAR files are then corrected (RELION Y tilt
+        inverted, paths relative to the project), see relion_convert.
+        """
         output_star = batch.join(self.OUTPUT_STAR)
-
-        args = Args({
-            'relion-warp-convert': '',
-            'export': '',
-            '--run-directory': os.path.abspath(run_directory),
-            '--input-star': os.path.abspath(self.inputTs),
-            '--output-star': os.path.abspath(output_star),
-        })
-
-        # OPTIONAL
-        # Local alignment refinement is only available if the Miss-Alignment model was trained with spline iterations.
-        # if 0 < int(self._args.get('infer.yml.iterations_spline', 0)):
-        #     args.update({
-        #         '--local-motion-directory': batch.join('local_motion')
-        #     })    
-
-        self.log(
-            'Running relion-warp-convert export: '
-            f'run_directory={run_directory}, '
-            f'input_star={self.inputTs}, '
-            f'output_star={output_star}'
-        )
-
-        self.batch_execute(
-            'relion_warp_convert_export',
-            batch,
-            args,
-            launcher=self._get_launcher(),
-        )
-
-        self._correct_warp_converted_tilt_series_stars(batch)
-
-        if not os.path.isfile(output_star):
-            raise FileNotFoundError(
-                'relion-warp-convert export finished but did not create: '
-                f'{output_star}'
-            )
-
-        # relion-warp-convert writes absolute paths (we pass it absolute
-        # arguments), persist them relative to the project root (the
-        # tilt_series/*.star were already fixed by the correction above)
-        self.relativizeStar(output_star)
-
+        relion_convert.export_to_relion(
+            self, batch, run_directory, self.inputTs, output_star,
+            launcher=self._get_launcher())
         return output_star
 
     # ------------------------------------------------------------------
