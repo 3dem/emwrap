@@ -315,6 +315,18 @@ class ProcessingConfig:
         return bool(cls._get_config().get('validate_paths', True))
 
     @classmethod
+    def get_projects_root(cls):
+        """ Folder where the processing projects are usually created
+        (EMWRAP_CONFIG['projects_root'], ~ expanded), e.g. the root of the
+        folder browser when creating a project. None if it is not defined
+        or is not an existing folder. """
+        root = cls._get_config().get('projects_root')
+        if not root:
+            return None
+        root = os.path.abspath(os.path.expanduser(str(root)))
+        return root if os.path.isdir(root) else None
+
+    @classmethod
     def get_testdata_path(cls, name, validate=False):
         from emwrap.tests.test_data import TestData
         return TestData.get_dataset_path(name, validate=validate)

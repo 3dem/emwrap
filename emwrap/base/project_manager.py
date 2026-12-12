@@ -42,7 +42,10 @@ from .processing_pipeline import ProcessingPipeline
 from .job_resources import get_job_gpu_list, count_job_cpus
 from .project_data import ProjectData, PROJECT_JSON, LABELS_JSON, EMHUB_DIR
 from .project_labels import ProjectLabels
-from .project_lock import ProjectLock, read_consistent, file_signature
+from .project_lock import (ProjectLock, read_consistent, file_signature,
+                           atomic_write_json)
+from .project_links import (ProjectLinks, IMPORTS_JSON, EXPORTS_JSON,
+                            new_record, same_path)
 
 
 class ProjectManager(FolderManager):
@@ -154,7 +157,7 @@ class ProjectManager(FolderManager):
         # .relion_lock is not included: it is held while cleaning
         static_paths = ['.gui_projectdir', '.TMP_runfiles',
                         '.Trash', 'default_pipeline.star', PROJECT_JSON,
-                        'Import', 'External']
+                        IMPORTS_JSON, EXPORTS_JSON, 'Import', 'External']
         return job_ids, category_dirs, static_paths
 
     def clean(self):
@@ -167,6 +170,11 @@ class ProjectManager(FolderManager):
         trash = self.join(f'.emwrap_clean_{ts}')
 
         with ProjectLock(self.path, message='clean project'):
+            if exported := ProjectLinks(self.path).exportedJobs(prune=True):
+                raise Exception(
+                    f"Can not clean the project, other projects use some of "
+                    f"its jobs: {self._exportsSummary(exported)}. "
+                    f"Release these exports first.")
             job_ids, category_dirs, static_paths = self._collect_clean_paths()
             # Job annotations are stored under .emhub/<category>/<job>
             annotation_dirs = [os.path.join(EMHUB_DIR, name)
@@ -386,6 +394,7 @@ class ProjectManager(FolderManager):
             is_existing = self._hasJob(jobTypeOrId)
             job_params = params
             if is_existing:
+                self._checkCanModifyJob(jobTypeOrId, 'saved')
                 job = self._getJob(jobTypeOrId)
                 # FIXME Activate the following validation once we allow to override the job's status
                 # if job['status'] != STATUS_SAVED:
@@ -559,6 +568,7 @@ class ProjectManager(FolderManager):
                 self._data.updateWorkflow()
 
             if self._hasJob(jobTypeOrId):
+                self._checkCanModifyJob(jobTypeOrId, 'run again')
                 job = self._getJob(jobTypeOrId)
                 jobStar = os.path.join(job.id, 'job.star')
                 jobType = job['jobtype']
@@ -757,12 +767,15 @@ class ProjectManager(FolderManager):
         if not self._hasJob(job_id):
             raise Exception(f"{job_id} is not an existing jobId.")
 
+        self._checkReadOnly(job_id)
+
         if not self.exists(job_id, 'job.star'):
             raise Exception(
                 f"Job {job_id} has no saved parameters. Save the job before scheduling.")
 
         with self._project_write('schedule job'):
             self._data.updateWorkflow()
+            self._checkCanModifyJob(job_id, 'scheduled')
             job = self._getJob(job_id)
 
             if self._isScheduleWatcherActive(job.id):
@@ -1064,6 +1077,7 @@ class ProjectManager(FolderManager):
 
     def stopJob(self, jobId):
         """ Stop a job. """
+        self._checkReadOnly(jobId)
         if self._hasScheduleId(jobId):
             with self._project_write('cancel scheduled job'):
                 job = self._getJob(jobId)
@@ -1114,17 +1128,335 @@ class ProjectManager(FolderManager):
         """ Clean up job's folder. """
         deleted = []
         with self._project_write('delete jobs'):
+            jobIds = [Path.rmslash(j) for j in jobIds]
+            self._checkCanDeleteJobs(jobIds)
+            unlinked = []
             for jobId in jobIds:
-                jobId = Path.rmslash(jobId)
                 if job := self._getJob(jobId, validateExists=False):
-                    self._deleteJobFolder(job)
+                    if self.isImportedJob(jobId):
+                        # Only the link, never the folder of the source
+                        self._unlinkImportedJob(jobId)
+                        unlinked.append(jobId)
+                    else:
+                        self._deleteJobFolder(job)
                     self._data.removeJobFromWorkflow(job)
                     deleted.append(jobId)
                 else:
                     raise Exception(f"{jobId} is not an existing jobId.")
 
+            if unlinked:
+                self._data.links.removeImportedJobs(unlinked)
+                self._data._loadImports()
             self._persist_workflow()
         return deleted
+
+    # ------------------ Jobs shared with other projects --------------------
+    # See project_links: a new project can be created with links to some
+    # jobs of this one (exportJobs). These jobs are read-only there
+    # (imported) and locked here while the other project links to them.
+
+    def isImportedJob(self, jobId):
+        """ True if the job is a read-only link to the job of another
+        project (also if a job folder is a link not in imports.json). """
+        jobId = Path.rmslash(str(jobId))
+        return (self._data.isImportedJob(jobId)
+                or os.path.islink(self.join(jobId)))
+
+    def _checkReadOnly(self, jobId):
+        """ Raise if the job is imported from another project. """
+        jobId = Path.rmslash(str(jobId))
+        if self.isImportedJob(jobId):
+            source = self._data.importedJobs.get(jobId, {}).get('source')
+            source = f" from {source}" if source else ''
+            raise Exception(
+                f"Job {jobId} is read-only, it was imported{source}. "
+                f"Duplicate it to have a copy that can be changed.")
+
+    @staticmethod
+    def _exportsSummary(exported):
+        """ 'job (target, ...)' of {job_id: [export records]}. """
+        return '; '.join(
+            f"{jobId} ({', '.join(sorted({r['target'] for r in records}))})"
+            for jobId, records in sorted(exported.items()))
+
+    def _checkCanModifyJob(self, jobId, action):
+        """ Raise if the job is read-only (imported) or used by another
+        project (exported). The caller must hold the project lock: the
+        exports that are not live anymore are pruned. """
+        jobId = Path.rmslash(str(jobId))
+        self._checkReadOnly(jobId)
+        if records := self._data.links.exportedJobs(prune=True).get(jobId):
+            raise Exception(
+                f"Job {jobId} can not be {action}, other projects use it: "
+                f"{self._exportsSummary({jobId: records})}. "
+                f"Release the export first.")
+
+    def _jobChildren(self, jobId):
+        """ Ids of the jobs with an input from the given job. """
+        return [j.id for j in self._wf.jobs()
+                if any(i.parent is not None and i.parent.id == jobId
+                       for i in j.inputs)]
+
+    def _checkCanDeleteJobs(self, jobIds):
+        """ Raise if some jobs are used by other projects, or are imported
+        and used by jobs that are not deleted. """
+        exported = self._data.links.exportedJobs(prune=True)
+        if locked := {j: exported[j] for j in jobIds if j in exported}:
+            raise Exception(
+                f"Can not delete jobs, other projects use them: "
+                f"{self._exportsSummary(locked)}. Release the exports first.")
+        for jobId in jobIds:
+            if self._hasJob(jobId) and self.isImportedJob(jobId):
+                if users := [c for c in self._jobChildren(jobId)
+                             if c not in jobIds]:
+                    raise Exception(
+                        f"Imported job {jobId} is used by {', '.join(users)}, "
+                        f"delete them first.")
+
+    def _unlinkImportedJob(self, jobId):
+        path = self.join(jobId)
+        if not os.path.islink(path):
+            raise Exception(f"Imported job {jobId} is not a link: {path}")
+        self.log(f"Deleting imported job {jobId}: rm {path} (link)")
+        os.unlink(path)
+
+    def getJobParents(self, jobId, jobIds=None):
+        """ Ids of the jobs used as input by a job: the pipeline input
+        edges and the references in its params (also nested). """
+        job = self._getJob(jobId, validateExists=False)
+        parents = {i.parent.id for i in job.inputs if i.parent is not None}
+        if jobIds is None:
+            jobIds = [j.id for j in self._wf.jobs()]
+        try:
+            params = self._readJobParams(job)
+        except Exception:
+            params = {}
+        parents.update(pid for _, _, pid in
+                       workflow_refs.job_refs(params, jobIds, self.relpath))
+        parents.discard(job.id)
+        return parents
+
+    def getMissingDependencies(self, jobIds):
+        """ Return the ids of the jobs needed by the given ones (also
+        indirectly) that are not in jobIds, sorted by index. """
+        selected = {Path.rmslash(str(j)) for j in jobIds}
+        allIds = [j.id for j in self._wf.jobs()]
+        missing, seen = set(), set()
+        pending = list(selected)
+        while pending:
+            jobId = pending.pop()
+            if jobId in seen or not self._wf.hasJob(jobId):
+                continue
+            seen.add(jobId)
+            for pid in self.getJobParents(jobId, allIds):
+                if pid not in selected:
+                    missing.add(pid)
+                pending.append(pid)
+        return self._sortJobIds(missing)
+
+    def _sortJobIds(self, jobIds):
+        def _index(jobId):
+            job = self._wf.getJob(jobId)
+            return job.index if job is not None else 0
+        return sorted(jobIds, key=_index)
+
+    def getJobLinks(self):
+        """ Jobs shared with other projects, e.g. to show them:
+        {'imported': {job_id: {id, source, created, user, locked}},
+         'exported': {job_id: [{id, target, created, user}]}}
+        An imported job is 'locked' while its source still has the export,
+        otherwise the source might change or delete it. Only live exports
+        are returned (nothing is written). """
+        links = self._data.links
+        imported = {}
+        sourceExports = {}
+        for r in links.getImports():
+            source = r.get('source', '')
+            if source not in sourceExports:
+                try:
+                    sourceExports[source] = {
+                        e.get('id'): set(e.get('jobs', []))
+                        for e in ProjectLinks(source).getExports()}
+                except Exception:
+                    sourceExports[source] = None  # unknown: not readable
+            exports = sourceExports[source]
+            for jobId in r.get('jobs', []):
+                imported[jobId] = {
+                    'id': r.get('id'), 'source': source,
+                    'created': r.get('created', ''), 'user': r.get('user', ''),
+                    'locked': (exports is None
+                               or jobId in exports.get(r.get('id'), ())),
+                }
+        exported = {
+            jobId: [{k: r.get(k, '') for k in ('id', 'target', 'created', 'user')}
+                    for r in records]
+            for jobId, records in links.exportedJobs().items()}
+        return {'imported': imported, 'exported': exported}
+
+    def getExports(self):
+        """ Return the live export records of this project. """
+        return self._data.links.liveExports()
+
+    def releaseExport(self, exportId):
+        """ Remove an export record, unlocking its jobs here. The other
+        project keeps its links, but these jobs can be changed or deleted
+        here from now on. Return the removed record. """
+        with ProjectLock(self.path, message='release export'):
+            record = self._data.links.removeExport(exportId)
+        if record is None:
+            raise Exception(f"There is no export with id: '{exportId}'")
+        self.log(f"Released export {exportId} of jobs "
+                 f"{', '.join(record.get('jobs', []))} to {record.get('target')}")
+        return record
+
+    def exportJobs(self, jobIds, targetPath, user=''):
+        """ Create a new project with links to the given jobs (read-only
+        there), with the same ids. The jobs must have succeeded and they
+        can not use other jobs that are not given (see
+        getMissingDependencies). The top-level links of this project (e.g.
+        data) are also created, the jobs info, run names, comments and
+        labels are copied. While the new project links to them, these jobs
+        are locked here (see releaseExport).
+
+        Jobs imported here are linked to the project with their folders.
+        New jobs in the new project get the ids following the ones of
+        this project.
+
+        Args:
+            jobIds: ids of the jobs to export.
+            targetPath: folder of the new project, it must not exist, but
+                its parent folder must.
+            user: who exports the jobs (stored in the records).
+        Returns:
+            The ProjectManager of the new project.
+        """
+        jobIds = list(dict.fromkeys(Path.rmslash(str(j)) for j in jobIds if j))
+        if not jobIds:
+            raise Exception("Select the jobs to export.")
+
+        target = os.path.abspath(os.path.expanduser(targetPath))
+        if os.path.lexists(target):
+            raise Exception(f"The folder of the new project already exists: "
+                            f"{target}")
+        if not os.path.isdir(os.path.dirname(target)):
+            raise Exception(f"The parent folder of the new project does not "
+                            f"exist: {os.path.dirname(target)}")
+        realSource = os.path.realpath(self.path)
+        realTarget = os.path.realpath(os.path.dirname(target))
+        if os.path.commonpath([realSource, realTarget]) == realSource:
+            raise Exception("The new project can not be inside this project.")
+
+        added = []  # (source path, export id), to undo if something fails
+        with self._project_write('export jobs'):
+            if self._data.updateWorkflow():
+                self._persist_workflow()
+
+            for jobId in jobIds:
+                job = self._getJob(jobId)
+                if job['status'] != ProjectData.STATUS_SUCCEEDED:
+                    raise Exception(f"Only succeeded jobs can be exported, "
+                                    f"{jobId} is {job['status']}.")
+            if missing := self.getMissingDependencies(jobIds):
+                raise Exception(f"The selected jobs also need: "
+                                f"{', '.join(missing)}. Select them too.")
+            jobIds = self._sortJobIds(jobIds)
+
+            # The links point to the project with the real job folders
+            imported = self._data.importedJobs
+            groups = {}
+            for jobId in jobIds:
+                source = (imported[jobId]['source'] if jobId in imported
+                          else self.path)
+                if not os.path.isdir(os.path.join(source, jobId)):
+                    raise Exception(f"Missing folder of job {jobId} in "
+                                    f"{source}")
+                groups.setdefault(source, []).append(jobId)
+
+            wf = self._readPipeline()
+            for job in list(wf.jobs()):
+                if job.id not in jobIds:
+                    wf.deleteJob(job)
+
+            try:
+                os.mkdir(target)
+                self._createLinkedProject(target, wf, groups, user, added)
+            except Exception:
+                self._undoExport(target, added)
+                raise
+
+        self.log(f"Exported {len(jobIds)} job(s) to the new project: {target}")
+        return ProjectManager(target, verbose=self._verbose)
+
+    def _createLinkedProject(self, target, wf, groups, user, added):
+        """ Write the new project of exportJobs (in its empty folder). """
+        def _join(*p):
+            return os.path.join(target, *p)
+
+        jobIds = [j.id for j in wf.jobs()]
+        open(_join('.gui_projectdir'), 'w').close()
+
+        # Top-level links (e.g. data), so the paths of the jobs still work
+        for entry in os.scandir(self.path):
+            if entry.is_symlink():
+                link = os.readlink(entry.path)
+                if not os.path.isabs(link):
+                    link = os.path.normpath(os.path.join(self.path, link))
+                os.symlink(link, _join(entry.name))
+
+        # Links to the job folders
+        for source, ids in groups.items():
+            for jobId in ids:
+                os.makedirs(os.path.dirname(_join(jobId)), exist_ok=True)
+                os.symlink(os.path.join(source, jobId), _join(jobId))
+
+        # Jobs info (as here, they do not change), run names and labels
+        os.makedirs(_join(EMHUB_DIR), exist_ok=True)
+        atomic_write_json(_join(PROJECT_JSON), self._data.getJobsData(jobIds))
+        for jobId in jobIds:
+            annotation = self._data._annotationPath(jobId)
+            if os.path.isfile(annotation):
+                dst = _join(os.path.relpath(annotation, self.path))
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copy2(annotation, dst)
+        if self.hasLabels():
+            ProjectLabels(_join(LABELS_JSON)).importLabels(
+                self.getLabels(), self.getJobLabels(), set(jobIds))
+
+        # Records of the links in both projects, with the same id
+        targetLinks = ProjectLinks(target)
+        imports = []
+        for source, ids in groups.items():
+            imports.append(new_record('source', source, ids, user))
+        targetLinks.setImports(imports)
+        for record in imports:
+            source = record['source']
+            export = new_record('target', target, record['jobs'], user,
+                                record_id=record['id'])
+            if source == self.path:  # holding its lock
+                ProjectLinks(source).addExport(export)
+            else:
+                with ProjectLock(source, message='export jobs'):
+                    ProjectLinks(source).addExport(export)
+            added.append((source, record['id']))
+
+        # New jobs after the ones of this project, not to reuse its ids
+        RelionStar.workflow_to_pipeline(wf, _join('default_pipeline.star'))
+
+    def _undoExport(self, target, added):
+        """ Remove the new project of a failed exportJobs and its export
+        records (only links are removed, never the job folders). """
+        for source, exportId in added:
+            try:
+                if source == self.path:
+                    ProjectLinks(source).removeExport(exportId)
+                else:
+                    with ProjectLock(source, message='undo export'):
+                        ProjectLinks(source).removeExport(exportId)
+            except Exception as e:
+                self.log(f"ERROR removing export {exportId} from {source}: {e}")
+        if os.path.isdir(target) and not os.path.islink(target):
+            # rmtree removes the links, it does not follow them
+            shutil.rmtree(target, ignore_errors=True)
 
     def _create(self):
         """ Create a new project in the given path. """
@@ -1577,6 +1909,17 @@ class ProjectManager(FolderManager):
                             "be loaded in other projects with --workflow.")
         g.add_argument('--workflow', '-w', metavar='WORKFLOW_FILE',
                        help="Load a workflow from a JSON file and create its jobs.")
+        g.add_argument('--export-jobs', nargs='+', metavar='JOB_ID_OR_PATH',
+                       help="Create a new project with links to the given "
+                            "jobs: JOB_ID [JOB_ID ...] NEW_PROJECT_PATH. The "
+                            "jobs are read-only there and locked here while "
+                            "the new project uses them.")
+        g.add_argument('--exports', action='store_true',
+                       help="List the jobs of this project used by other "
+                            "projects (exports) and the imported ones.")
+        g.add_argument('--release-export', metavar='EXPORT_ID',
+                       help="Release an export: its jobs can be changed or "
+                            "deleted here again (see --exports).")
 
         g.add_argument('--submit', nargs=3,
                        metavar=('JOB_TYPE', 'PARAMS_OR_FILE', 'OUTPUT_FOLDER'),
@@ -1690,6 +2033,29 @@ class ProjectManager(FolderManager):
             output = os.path.abspath(output)  # relative to the current folder
             pm.exportWorkflow(jobIds, output, in_project=False)
             pm.log(f"Exported workflow with {len(jobIds)} job(s) to: {output}")
+
+        elif args.export_jobs:
+            *jobIds, target = args.export_jobs
+            if not jobIds:
+                raise Exception("Expecting: --export-jobs JOB_ID [JOB_ID ...] "
+                                "NEW_PROJECT_PATH")
+            user = os.environ.get('USER', '')
+            newPm = pm.exportJobs(jobIds, target, user=user)
+            pm.log(f"Created project {newPm.path} with {len(jobIds)} job(s)")
+
+        elif args.exports:
+            links = pm.getJobLinks()
+            for jobId, records in links['exported'].items():
+                for r in records:
+                    print(f"EXPORTED {jobId} -> {r['target']} "
+                          f"(id: {r['id']}, {r['created']}, {r['user']})")
+            for jobId, r in links['imported'].items():
+                locked = 'locked' if r['locked'] else 'NOT LOCKED'
+                print(f"IMPORTED {jobId} <- {r['source']} ({locked}, "
+                      f"id: {r['id']}, {r['created']}, {r['user']})")
+
+        elif args.release_export:
+            pm.releaseExport(args.release_export)
 
         elif args.workflow:
             if args.clean:

@@ -27,6 +27,7 @@ from .config import ProcessingConfig
 from .processing_pipeline import ProcessingPipeline
 from .project_lock import atomic_write_json
 from .project_labels import ProjectLabels
+from .project_links import ProjectLinks
 from .job_form import JobForm, iter_param_strings
 from .job_star import read_job_params
 from . import workflow_refs
@@ -173,6 +174,7 @@ class ProjectData(FolderManager):
         self._jobs = self._data.get('jobs', {})
         self._outputs = self._loadOutputs()
         self._jobFiles = self._data.setdefault('job_files', {})
+        self._loadImports()
         self.restoreJobStatuses()
         self.restoreOutputInfo()
 
@@ -193,8 +195,52 @@ class ProjectData(FolderManager):
         self._jobs = self._data.get('jobs', {})
         self._outputs = self._loadOutputs()
         self._jobFiles = self._data.setdefault('job_files', {})
+        self._loadImports()
         self.restoreJobStatuses()
         self.restoreOutputInfo()
+
+    def _loadImports(self):
+        """ Load the imported jobs ({job_id: import record}), read-only
+        links to the job folders of another project (see project_links). """
+        self._links = ProjectLinks(self.path)
+        try:
+            self._imported = self._links.importedJobs()
+        except Exception as e:
+            self._project.log(f"ERROR loading imported jobs: {e}")
+            self._imported = {}
+
+    @property
+    def links(self):
+        """ ProjectLinks instance (.emhub/imports.json, exports.json). """
+        return self._links
+
+    @property
+    def importedJobs(self):
+        """ {job_id: import record} of the jobs imported from other
+        projects. Their info and status are not updated from the files,
+        the jobs can not change while they are imported. """
+        return self._imported
+
+    def isImportedJob(self, job_id):
+        return workflow_refs.normalize_id(job_id) in self._imported
+
+    def getJobsData(self, job_ids):
+        """ Return the project.json data ({'jobs', 'job_files', 'outputs'})
+        of the given jobs and their outputs, e.g. for a project with
+        links to these jobs (see ProjectManager.exportJobs). """
+        job_ids = set(job_ids)
+
+        def _job_of(output_id):
+            return next((j for j in job_ids
+                         if output_id == j or output_id.startswith(f'{j}/')),
+                        None)
+
+        return {
+            'jobs': {j: v for j, v in self._jobs.items() if j in job_ids},
+            'job_files': {j: v for j, v in self._jobFiles.items()
+                          if j in job_ids},
+            'outputs': {o: v for o, v in self._outputs.items() if _job_of(o)},
+        }
 
     def _loadOutputs(self):
         """ Return the cached outputs info, without the info of the outputs
@@ -221,6 +267,18 @@ class ProjectData(FolderManager):
         are always created, removed or renamed (e.g. info.json), changing
         the folder mtime. """
         mtimes = self._jobFilesCache.get(job_id)
+        if mtimes is None and job_id in self._imported:
+            # Imported jobs do not change: the files checked when imported,
+            # and kept if the link can not be resolved now (e.g. source not
+            # mounted), the job is not removed from the project
+            path = self.join(job_id)
+            if stored := self._jobFiles.get(job_id):
+                mtimes = stored
+            elif os.path.lexists(path) and not os.path.exists(path):
+                mtimes = {'.': 0}
+            if mtimes is not None:
+                self._jobFilesCache[job_id] = mtimes
+                return mtimes
         if mtimes is None:
             def _mtime(*paths):
                 try:
@@ -263,10 +321,14 @@ class ProjectData(FolderManager):
 
     def _resolveJobStatus(self, job):
         """ Resolve canonical status: project.json intent > RELION files > pipeline.star."""
+        cached_status = self._jobs.get(job.id, {}).get('status')
+        if job.id in self._imported:
+            # Only succeeded jobs are imported, they can not change here
+            return cached_status or self.STATUS_SUCCEEDED
+
         if self._isScheduledJob(job.id):
             return self.STATUS_SCHEDULED
 
-        cached_status = self._jobs.get(job.id, {}).get('status')
         relion_status = self._statusFromRelionFiles(job.id)
         pipeline_status = job['status']
 
@@ -1378,6 +1440,9 @@ class ProjectData(FolderManager):
         if (cached and 'inputs' in cached
                 and cached.get('inputsVersion') != self.JOB_INPUTS_VERSION):
             cached = None
+
+        if cached and job_id in self._imported:
+            return cached, False
 
         mtimes = self._jobFilesMtimes(job_id)
         if (cached and not self._project.force
