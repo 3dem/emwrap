@@ -20,7 +20,7 @@ from emtools.jobs import Batch
 from emtools.metadata import StarFile
 from emtools.utils import Path
 
-from emwrap.base.project_lock import wait_project_lock_free
+from emwrap.base.project_lock import ProjectLock
 from emwrap.base.job_star import backup_job_star, restore_job_star
 
 from .relion_base import RelionBasePipeline
@@ -47,7 +47,7 @@ class RelionNative(RelionBasePipeline):
 
             # relion_pipeliner takes the project lock itself; wait until it
             # is released (stale locks are broken) instead of removing it
-            wait_project_lock_free(self.workingDir)
+            ProjectLock.waitFree(self.workingDir)
 
             # Get Relion's version
             self.batch_execute('version', batch, {'relion_pipeliner': '--version'},

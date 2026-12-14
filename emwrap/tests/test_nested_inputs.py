@@ -117,6 +117,7 @@ class TestNestedInputs(unittest.TestCase):
         data._jobs = {'WarpMCreatePopulation/job011': cached}
         data._outputs = {}
         data._forcedJobs = set()
+        data._imported = {}
         data._debug = lambda *args, **kwargs: None
         data._jobFilesMtimes = lambda jobId: {'job.star': 1.0}
         data.join = lambda *p: os.path.join(self.tmp, *p)

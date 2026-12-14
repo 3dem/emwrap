@@ -35,16 +35,14 @@ import unittest.mock
 import uuid
 
 from emwrap.base.project_lock import (RelionDirLockBackend, RedisLockBackend,
-                                      ProjectLock, create_lock_backend,
-                                      redis_lock_client, relion_lock_paths,
-                                      read_consistent)
+                                      ProjectLock)
 
 
 class TestRelionDirLock(unittest.TestCase):
 
     def setUp(self):
         self.path = tempfile.mkdtemp(prefix='emwrap_lock_')
-        self.lock_dir, self.lock_file = relion_lock_paths(self.path)
+        self.lock_dir, self.lock_file = RelionDirLockBackend.lockPaths(self.path)
 
     def tearDown(self):
         shutil.rmtree(self.path, ignore_errors=True)
@@ -236,7 +234,7 @@ def _redis_client():
     if not TEST_REDIS_CONF:
         return None
     try:
-        return redis_lock_client(TEST_REDIS_CONF)
+        return ProjectLock.redisClient(TEST_REDIS_CONF)
     except Exception:
         return None
 
@@ -244,7 +242,7 @@ def _redis_client():
 def _increment_counter(path, prefix, n):
     """ Read-increment-write a counter file n times under the Redis lock
     (run in other processes to check mutual exclusion). """
-    b = RedisLockBackend(redis=redis_lock_client(TEST_REDIS_CONF),
+    b = RedisLockBackend(redis=ProjectLock.redisClient(TEST_REDIS_CONF),
                          key_prefix=prefix)
     counter = os.path.join(path, 'counter')
     for _ in range(n):
@@ -420,45 +418,9 @@ class TestRedisLock(unittest.TestCase):
         os.mkdir(instance)
         shutil.copy(TEST_REDIS_CONF, os.path.join(instance, 'redis.conf'))
         with unittest.mock.patch.dict(os.environ, {'EMHUB_INSTANCE': instance}):
-            b = create_lock_backend('redis')
+            b = ProjectLock.createBackend('redis')
             self.assertIsInstance(b, RedisLockBackend)
             self.assertTrue(b.redis.ping())
-
-
-class TestReadConsistent(unittest.TestCase):
-
-    def setUp(self):
-        fd, self.file = tempfile.mkstemp(prefix='emwrap_read_')
-        os.close(fd)
-
-    def tearDown(self):
-        os.remove(self.file)
-
-    def test_retry_until_valid(self):
-        calls = []
-
-        def _reader(path):
-            calls.append(1)
-            if len(calls) == 1:
-                with open(path, 'w') as f:  # Simulate a writer finishing
-                    f.write('{"ok": true}')
-                raise ValueError('incomplete file')
-            with open(path) as f:
-                return json.load(f)
-
-        self.assertEqual({'ok': True}, read_consistent(self.file, _reader, delay=0.01))
-        self.assertEqual(2, len(calls))
-
-    def test_raise_when_always_invalid(self):
-        def _reader(path):
-            raise ValueError('bad file')
-
-        with self.assertRaises(ValueError):
-            read_consistent(self.file, _reader, retries=2, delay=0.01)
-
-    def test_missing_file(self):
-        with self.assertRaises(FileNotFoundError):
-            read_consistent(self.file + '.missing', open)
 
 
 class TestProjectManagerLocking(unittest.TestCase):
@@ -469,10 +431,10 @@ class TestProjectManagerLocking(unittest.TestCase):
         self.pm = ProjectManager(self.path, create=True, verbose=0)
         self.backend = RelionDirLockBackend(stale_seconds=30)
         self._prev_backend = ProjectLock._default_backend
-        ProjectLock.set_default_backend(self.backend)
+        ProjectLock.setDefaultBackend(self.backend)
 
     def tearDown(self):
-        ProjectLock.set_default_backend(self._prev_backend)
+        ProjectLock.setDefaultBackend(self._prev_backend)
         shutil.rmtree(self.path, ignore_errors=True)
 
     def _hold_lock_in_thread(self, release_event):
