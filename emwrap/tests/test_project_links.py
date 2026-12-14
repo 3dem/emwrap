@@ -10,7 +10,7 @@
 # **************************************************************************
 
 """ Unit tests for new projects created from some jobs of another one, with
-links to the job folders (ProjectManager.exportJobs, see project_links),
+links to the job folders (ProjectManager.exportJobs, see project_records),
 in temporary projects (no datasets, GPUs or cluster needed):
 
     python -m unittest emwrap.tests.test_project_links
@@ -24,7 +24,7 @@ import unittest.mock
 
 from emwrap.base.config import ProcessingConfig
 from emwrap.base.project_data import ProjectData
-from emwrap.base.project_links import ProjectLinks
+from emwrap.base.project_records import ProjectLinks
 from emwrap.base.project_manager import ProjectManager
 
 FORM = {'sections': [{'label': 'Input', 'params': [

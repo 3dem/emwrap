@@ -41,11 +41,8 @@ from . import workflow_refs
 from .processing_pipeline import ProcessingPipeline
 from .job_resources import get_job_gpu_list, count_job_cpus
 from .project_data import ProjectData, PROJECT_JSON, LABELS_JSON, EMHUB_DIR
-from .project_labels import ProjectLabels
-from .project_lock import (ProjectLock, read_consistent, file_signature,
-                           atomic_write_json)
-from .project_links import (ProjectLinks, IMPORTS_JSON, EXPORTS_JSON,
-                            new_record, same_path)
+from .project_lock import ProjectLock
+from .project_records import ProjectLabels, ProjectLinks
 
 
 class ProjectManager(FolderManager):
@@ -112,12 +109,12 @@ class ProjectManager(FolderManager):
     def _readPipeline(self):
         """ Read default_pipeline.star without locking. Relion rewrites it
         in place, so retry if it changes (or is incomplete) while reading. """
-        return read_consistent(self.pipeline_star, RelionStar.pipeline_to_workflow)
+        return Path.readConsistent(self.pipeline_star, RelionStar.pipeline_to_workflow)
 
     def _diskSignature(self):
         """ Signature of the files that define the project state. """
-        return (file_signature(self.pipeline_star),
-                file_signature(self.join(PROJECT_JSON)))
+        return (Path.signature(self.pipeline_star),
+                Path.signature(self.join(PROJECT_JSON)))
 
     def reload_from_disk(self):
         """Reload pipeline and project.json from disk into memory."""
@@ -157,7 +154,8 @@ class ProjectManager(FolderManager):
         # .relion_lock is not included: it is held while cleaning
         static_paths = ['.gui_projectdir', '.TMP_runfiles',
                         '.Trash', 'default_pipeline.star', PROJECT_JSON,
-                        IMPORTS_JSON, EXPORTS_JSON, 'Import', 'External']
+                        ProjectLinks.IMPORTS_JSON, ProjectLinks.EXPORTS_JSON,
+                        'Import', 'External']
         return job_ids, category_dirs, static_paths
 
     def clean(self):
@@ -1151,7 +1149,7 @@ class ProjectManager(FolderManager):
         return deleted
 
     # ------------------ Jobs shared with other projects --------------------
-    # See project_links: a new project can be created with links to some
+    # See project_records: a new project can be created with links to some
     # jobs of this one (exportJobs). These jobs are read-only there
     # (imported) and locked here while the other project links to them.
 
@@ -1411,7 +1409,7 @@ class ProjectManager(FolderManager):
 
         # Jobs info (as here, they do not change), run names and labels
         os.makedirs(_join(EMHUB_DIR), exist_ok=True)
-        atomic_write_json(_join(PROJECT_JSON), self._data.getJobsData(jobIds))
+        Path.writeJsonAtomic(_join(PROJECT_JSON), self._data.getJobsData(jobIds))
         for jobId in jobIds:
             annotation = self._data._annotationPath(jobId)
             if os.path.isfile(annotation):
@@ -1426,12 +1424,12 @@ class ProjectManager(FolderManager):
         targetLinks = ProjectLinks(target)
         imports = []
         for source, ids in groups.items():
-            imports.append(new_record('source', source, ids, user))
+            imports.append(ProjectLinks.newRecord('source', source, ids, user))
         targetLinks.setImports(imports)
         for record in imports:
             source = record['source']
-            export = new_record('target', target, record['jobs'], user,
-                                record_id=record['id'])
+            export = ProjectLinks.newRecord('target', target, record['jobs'],
+                                            user, recordId=record['id'])
             if source == self.path:  # holding its lock
                 ProjectLinks(source).addExport(export)
             else:

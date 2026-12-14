@@ -25,16 +25,14 @@ from emtools.image import Image
 
 from .config import ProcessingConfig
 from .processing_pipeline import ProcessingPipeline
-from .project_lock import atomic_write_json
-from .project_labels import ProjectLabels
-from .project_links import ProjectLinks
+from .project_records import EMHUB_DIR, ProjectLabels, ProjectLinks
 from .job_form import JobForm, iter_param_strings
 from .job_star import read_job_params
 from . import workflow_refs
 
 
-# Hidden folder inside the project where EMhub/emwrap keep their own state
-EMHUB_DIR = '.emhub'
+# EMHUB_DIR: hidden folder inside the project where EMhub/emwrap keep their
+# own state (see project_records)
 # Project data cache (jobs/outputs info and extended statuses)
 PROJECT_JSON = os.path.join(EMHUB_DIR, 'project.json')
 # Project labels (tags) and their assignment to jobs
@@ -201,7 +199,7 @@ class ProjectData(FolderManager):
 
     def _loadImports(self):
         """ Load the imported jobs ({job_id: import record}), read-only
-        links to the job folders of another project (see project_links). """
+        links to the job folders of another project (see project_records). """
         self._links = ProjectLinks(self.path)
         try:
             self._imported = self._links.importedJobs()
@@ -1525,7 +1523,7 @@ class ProjectData(FolderManager):
             'runName': str(runName or ''),
             'comment': str(comment or ''),
         }
-        atomic_write_json(path, payload, indent=2)
+        Path.writeJsonAtomic(path, payload, indent=2)
         if self._annotatedJobsCache is not None:
             self._annotatedJobsCache.add(jobId)
         return payload
@@ -1594,7 +1592,7 @@ class ProjectData(FolderManager):
 
     def save(self):
         os.makedirs(os.path.dirname(self._project_json_path), exist_ok=True)
-        atomic_write_json(self._project_json_path, self._data)
+        Path.writeJsonAtomic(self._project_json_path, self._data)
         self._jobFilesChanged = False
 
     def isActiveJob(self, job):

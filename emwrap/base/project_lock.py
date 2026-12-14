@@ -13,7 +13,7 @@
 # *
 # * Only writers take the lock. Readers do not lock: files written by emwrap
 # * are replaced atomically, and files that Relion rewrites in place are read
-# * with read_consistent(), which retries if the file changes while reading.
+# * with Path.readConsistent() (emtools), which retries if the file changes.
 # *
 # **************************************************************************
 
@@ -27,8 +27,9 @@ import threading
 import time
 import uuid
 from abc import ABC, abstractmethod
-from contextlib import contextmanager
 from datetime import datetime, timezone
+
+from emtools.utils import Path
 
 DEFAULT_PIPELINE = 'default_pipeline.star'
 DEFAULT_STALE_SECONDS = 30
@@ -73,26 +74,12 @@ def _pid_alive(pid):
     return True
 
 
-def _fresh_fstat(path):
-    """Stat a path revalidating attributes with the server. On NFS, a plain
-    stat() can return cached attributes for up to a minute, while open()
-    forces close-to-open revalidation. Return None if the path is missing."""
-    try:
-        fd = os.open(path, os.O_RDONLY)
-    except OSError:
-        return None
-    try:
-        return os.fstat(fd)
-    finally:
-        os.close(fd)
-
-
 def _fresh_mtime(path):
-    st = _fresh_fstat(path)
+    st = Path.freshStat(path)
     return None if st is None else st.st_mtime
 
 
-def server_now(directory):
+def _server_now(directory):
     """Current time according to the filesystem holding directory.
     os.utime(path, None) sets the mtime with the NFS server clock, so lock
     ages are not affected by clock skew between hosts."""
@@ -106,36 +93,6 @@ def server_now(directory):
         return time.time()
 
 
-def file_signature(path):
-    """(inode, size, mtime) of a file, revalidated with the server, or None."""
-    st = _fresh_fstat(path)
-    return None if st is None else (st.st_ino, st.st_size, st.st_mtime_ns)
-
-
-def read_consistent(path, reader, retries=5, delay=0.2):
-    """Read a file without locking, retrying when parsing fails or the file
-    changes while being read (e.g. default_pipeline.star rewritten in place
-    by Relion). Missing files raise FileNotFoundError right away."""
-    error = None
-    for _ in range(retries):
-        before = file_signature(path)
-        if before is None:
-            raise FileNotFoundError(errno.ENOENT, 'File not found', path)
-        try:
-            result = reader(path)
-            if file_signature(path) == before:
-                return result
-            error = None
-        except FileNotFoundError:
-            raise
-        except Exception as e:
-            error = e
-        time.sleep(delay)
-    if error is not None:
-        raise error
-    return reader(path)
-
-
 def _lock_dir_entries(lock_dir):
     """Files in a lock directory, without NFS temporary files (.nfsXXXX, kept
     until a removed file is closed by everybody). None if it does not exist."""
@@ -146,42 +103,6 @@ def _lock_dir_entries(lock_dir):
         return None
     except OSError:
         return []
-
-
-def relion_lock_paths(project_path, pipeline_name=DEFAULT_PIPELINE):
-    """Return Relion-compatible lock directory and lock file paths."""
-    base = os.path.basename(pipeline_name)
-    lock_dir = os.path.join(project_path, '.relion_lock')
-    lock_file = os.path.join(lock_dir, f'lock_{base}')
-    return lock_dir, lock_file
-
-
-def _tmp_path(directory, path):
-    """Unique temporary path (also across threads of the same process)."""
-    name = os.path.basename(path)
-    return os.path.join(directory, f'.{name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp')
-
-
-def atomic_write_json(path, data, indent=4):
-    """Write JSON atomically via temp file + replace."""
-    directory = os.path.dirname(os.path.abspath(path)) or '.'
-    tmp = _tmp_path(directory, path)
-    with open(tmp, 'w') as f:
-        json.dump(data, f, indent=indent)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
-
-
-def atomic_write_text(path, content):
-    """Write text atomically via temp file + replace."""
-    directory = os.path.dirname(os.path.abspath(path)) or '.'
-    tmp = _tmp_path(directory, path)
-    with open(tmp, 'w') as f:
-        f.write(content)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
 
 
 class ProjectLockBackend(ABC):
@@ -281,6 +202,14 @@ class RelionDirLockBackend(ProjectLockBackend):
     RMDIR_RETRIES = 20
     RMDIR_RETRY_DELAY = 0.1
 
+    @staticmethod
+    def lockPaths(project_path, pipeline_name=DEFAULT_PIPELINE):
+        """Return Relion-compatible lock directory and lock file paths."""
+        base = os.path.basename(pipeline_name)
+        lock_dir = os.path.join(project_path, '.relion_lock')
+        lock_file = os.path.join(lock_dir, f'lock_{base}')
+        return lock_dir, lock_file
+
     def __init__(self, pipeline_name=DEFAULT_PIPELINE,
                  stale_seconds=None, heartbeat_seconds=None,
                  max_hold_seconds=None, empty_stale_seconds=None):
@@ -343,12 +272,12 @@ class RelionDirLockBackend(ProjectLockBackend):
                 stale_seconds = min(stale_seconds, self._empty_stale_seconds)
         if mtime is None:  # Lock vanished, let the caller retry
             return False
-        return server_now(project_path) - mtime >= stale_seconds
+        return _server_now(project_path) - mtime >= stale_seconds
 
     def break_stale(self, project_path):
         """Remove the project lock if it is stale. Return True if the lock
         is gone (broken by us or released meanwhile), False if it is alive."""
-        lock_dir, lock_file = relion_lock_paths(project_path, self._pipeline_name)
+        lock_dir, lock_file = self.lockPaths(project_path, self._pipeline_name)
         if not os.path.isdir(lock_dir):
             return True
 
@@ -384,7 +313,7 @@ class RelionDirLockBackend(ProjectLockBackend):
 
     def wait_until_free(self, project_path, timeout=DEFAULT_TIMEOUT):
         """Wait until nobody holds the project lock, breaking stale locks."""
-        lock_dir, _ = relion_lock_paths(project_path, self._pipeline_name)
+        lock_dir, _ = self.lockPaths(project_path, self._pipeline_name)
         deadline = time.time() + timeout
         while not self.break_stale(project_path):
             if time.time() >= deadline:
@@ -424,7 +353,7 @@ class RelionDirLockBackend(ProjectLockBackend):
                 held.depth += 1
                 return held.lock_file
 
-        lock_dir, lock_file = relion_lock_paths(project_path, self._pipeline_name)
+        lock_dir, lock_file = self.lockPaths(project_path, self._pipeline_name)
         deadline = time.time() + timeout
         warned = False
 
@@ -534,56 +463,6 @@ class RelionDirLockBackend(ProjectLockBackend):
               f"it will be broken as stale", flush=True)
 
 
-def wait_project_lock_free(project_path, timeout=DEFAULT_TIMEOUT):
-    """Wait until the Relion project lock is released (breaking stale ones).
-    Useful before running Relion programs that take the lock themselves."""
-    RelionDirLockBackend().wait_until_free(os.path.abspath(project_path),
-                                           timeout=timeout)
-
-
-def redis_lock_client(config=None):
-    """Redis client for project locks, created like EMhub does: host and port
-    from the redis.conf file of the EMhub instance ($EMHUB_INSTANCE), unless
-    another config file is given (e.g. in tests)."""
-    if not config:
-        instance = os.environ.get('EMHUB_INSTANCE')
-        if not instance:
-            raise RuntimeError(
-                'Redis project lock needs EMHUB_INSTANCE (with redis.conf) to be set.')
-        config = os.path.join(instance, 'redis.conf')
-    if not os.path.exists(config):
-        raise RuntimeError(f"Redis config file not found: {config}")
-
-    # Redis defaults, used if not specified in the config file
-    host, port, password = '127.0.0.1', 6379, None
-    with open(config) as f:
-        for line in f:
-            parts = line.split()
-            if len(parts) < 2:
-                continue
-            if parts[0] == 'bind':
-                host = parts[1]
-            elif parts[0] == 'port':
-                port = int(parts[1])
-            elif parts[0] == 'requirepass':
-                password = parts[1]
-
-    import redis
-    # Unlike EMhub workers, lock commands never block in Redis, so use a read
-    # timeout to fail instead of hanging if the server stops responding
-    client = redis.StrictRedis(host, port, password=password,
-                               encoding="utf-8", decode_responses=True,
-                               socket_connect_timeout=5, socket_timeout=10)
-    try:
-        client.ping()
-    except redis.exceptions.RedisError as e:
-        raise RuntimeError(
-            f"Could not connect to Redis at {host}:{port} (from {config}) for "
-            f"the project lock: {e}\nStart Redis or set "
-            f"EMWRAP_PROJECT_LOCK=relion_dir to use file locks.") from None
-    return client
-
-
 class _HeldRedisLock:
     """State of a Redis lock held by this process (re-entrant, heartbeated)."""
 
@@ -653,7 +532,7 @@ return 0
     def redis(self):
         """Redis client, connected on first use (not when the backend is created)."""
         if self._redis is None:
-            self._redis = redis_lock_client()
+            self._redis = ProjectLock.redisClient()
         return self._redis
 
     def _script(self, name):
@@ -806,38 +685,88 @@ _BACKENDS = {
 }
 
 
-def create_lock_backend(name=None):
-    """Factory for lock backends; extensible via EMWRAP_PROJECT_LOCK env var."""
-    name = (name or os.environ.get('EMWRAP_PROJECT_LOCK', 'relion_dir')).lower()
-    try:
-        return _BACKENDS[name]()
-    except KeyError as e:
-        valid = ', '.join(sorted(_BACKENDS))
-        raise ValueError(
-            f"Unknown project lock backend '{name}'. Valid values: {valid}") from e
-
-
 class ProjectLock:
     """Context manager for project-level exclusive locks."""
 
     _default_backend = None
 
     @classmethod
-    def default_backend(cls):
+    def defaultBackend(cls):
         if cls._default_backend is None:
-            cls._default_backend = create_lock_backend()
+            cls._default_backend = cls.createBackend()
         return cls._default_backend
 
     @classmethod
-    def set_default_backend(cls, backend):
+    def setDefaultBackend(cls, backend):
         cls._default_backend = backend
+
+    @staticmethod
+    def createBackend(name=None):
+        """Factory for lock backends; extensible via EMWRAP_PROJECT_LOCK env var."""
+        name = (name or os.environ.get('EMWRAP_PROJECT_LOCK', 'relion_dir')).lower()
+        try:
+            return _BACKENDS[name]()
+        except KeyError as e:
+            valid = ', '.join(sorted(_BACKENDS))
+            raise ValueError(
+                f"Unknown project lock backend '{name}'. Valid values: {valid}") from e
+
+    @staticmethod
+    def redisClient(config=None):
+        """Redis client for project locks, created like EMhub does: host and port
+        from the redis.conf file of the EMhub instance ($EMHUB_INSTANCE), unless
+        another config file is given (e.g. in tests)."""
+        if not config:
+            instance = os.environ.get('EMHUB_INSTANCE')
+            if not instance:
+                raise RuntimeError(
+                    'Redis project lock needs EMHUB_INSTANCE (with redis.conf) to be set.')
+            config = os.path.join(instance, 'redis.conf')
+        if not os.path.exists(config):
+            raise RuntimeError(f"Redis config file not found: {config}")
+
+        # Redis defaults, used if not specified in the config file
+        host, port, password = '127.0.0.1', 6379, None
+        with open(config) as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) < 2:
+                    continue
+                if parts[0] == 'bind':
+                    host = parts[1]
+                elif parts[0] == 'port':
+                    port = int(parts[1])
+                elif parts[0] == 'requirepass':
+                    password = parts[1]
+
+        import redis
+        # Unlike EMhub workers, lock commands never block in Redis, so use a read
+        # timeout to fail instead of hanging if the server stops responding
+        client = redis.StrictRedis(host, port, password=password,
+                                   encoding="utf-8", decode_responses=True,
+                                   socket_connect_timeout=5, socket_timeout=10)
+        try:
+            client.ping()
+        except redis.exceptions.RedisError as e:
+            raise RuntimeError(
+                f"Could not connect to Redis at {host}:{port} (from {config}) for "
+                f"the project lock: {e}\nStart Redis or set "
+                f"EMWRAP_PROJECT_LOCK=relion_dir to use file locks.") from None
+        return client
+
+    @staticmethod
+    def waitFree(project_path, timeout=DEFAULT_TIMEOUT):
+        """Wait until the Relion project lock is released (breaking stale ones).
+        Useful before running Relion programs that take the lock themselves."""
+        backend = RelionDirLockBackend()
+        backend.wait_until_free(os.path.abspath(project_path), timeout=timeout)
 
     def __init__(self, project_path, message='', timeout=DEFAULT_TIMEOUT,
                  backend=None, readonly=False):
         self.project_path = os.path.abspath(project_path)
         self.message = message
         self.timeout = timeout
-        self.backend = backend or self.default_backend()
+        self.backend = backend or self.defaultBackend()
         self.readonly = readonly
         self._token = None
 
@@ -861,12 +790,3 @@ class ProjectLock:
     def __exit__(self, exc_type, exc, tb):
         self.release()
         return False
-
-
-@contextmanager
-def project_lock(project_path, message='', timeout=DEFAULT_TIMEOUT,
-                 backend=None, readonly=False):
-    """Functional wrapper around ProjectLock."""
-    with ProjectLock(project_path, message=message, timeout=timeout,
-                     backend=backend, readonly=readonly):
-        yield
