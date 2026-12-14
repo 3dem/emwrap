@@ -287,5 +287,111 @@ class TestMtoolsAddSpecies(unittest.TestCase):
         self.assertFalse(missing)
 
 
+class TestAddSpeciesMaskWizard(unittest.TestCase):
+    """ Inputs of the mask wizard of the form: for a species refined by M,
+    its mask over its map in the population it is taken from. """
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix='emwrap_add_species_')
+        self.population = 'WarpMCore/job191/m/Nuc.population'
+        self.folder = 'WarpMCore/job191/m/species/Nuc_c83b3093'
+        os.makedirs(os.path.join(self.root, self.folder))
+        with open(os.path.join(self.root, self.population), 'w') as f:
+            f.write(POPULATION.replace('Ribo_edfb7256/Ribo', 'Nuc_c83b3093/Nuc') % '')
+        self._file('Nuc.species', '<Species>'
+                   '<Param Name="Name" Value="Nuc" />'
+                   '<Param Name="DiameterAngstrom" Value="140" />'
+                   '</Species>')
+        for name in ('Nuc_mask.mrc', 'Nuc_half1.mrc'):
+            self._file(name)
+        os.makedirs(os.path.join(self.root, 'Refine3D/job121'))
+        for name in ('Refine3D/job121/run_data.star',
+                     'Refine3D/job121/run_class001.mrc', 'mask.mrc'):
+            open(os.path.join(self.root, name), 'w').close()
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def _file(self, name, text=''):
+        with open(os.path.join(self.root, self.folder, name), 'w') as f:
+            f.write(text)
+
+    def _inputs(self, **params):
+        from emwrap.warp.wizards import WarpAddSpeciesMaskAdaptor
+        root = self.root
+        project = type('P', (), {
+            'join': staticmethod(lambda *p: os.path.join(root, *p))})
+        return WarpAddSpeciesMaskAdaptor(project).toWizard(params)
+
+    def test_species_refined_by_m(self):
+        # The fields of the form are hidden: their old values are not used
+        inputs = self._inputs(
+            species_origin='1', input_species_population=self.population,
+            **{'create_species.mask': 'mask.mrc',
+               'create_species.diameter': '300'})
+        self.assertEqual(inputs, {
+            'volume': f'{self.folder}/Nuc_half1.mrc',
+            'mask': f'{self.folder}/Nuc_mask.mrc',
+            'diameter': '140'})
+        # The filtered map, once M has written it
+        self._file('Nuc_filt.mrc')
+        inputs = self._inputs(species_origin='1', input_species='Nuc',
+                              input_species_population=self.population)
+        self.assertEqual(inputs['volume'], f'{self.folder}/Nuc_filt.mrc')
+
+    def test_changed_species(self):
+        inputs = self._inputs(
+            species_origin='1', input_species_population=self.population,
+            change_species='Yes',
+            **{'create_species.mask': 'mask.mrc',
+               'create_species.diameter': '300'})
+        self.assertEqual(inputs['mask'], 'mask.mrc')
+        self.assertEqual(inputs['diameter'], '300')
+        # Only what is given is changed
+        inputs = self._inputs(
+            species_origin='1', input_species_population=self.population,
+            change_species='Yes', **{'create_species.mask': ''})
+        self.assertEqual(inputs['mask'], f'{self.folder}/Nuc_mask.mrc')
+        self.assertEqual(inputs['diameter'], '140')
+
+    def test_errors(self):
+        from emwrap.warp.wizards import WizardError
+        with self.assertRaises(WizardError):
+            self._inputs(species_origin='1')
+        with self.assertRaises(WizardError):
+            self._inputs(species_origin='1',
+                         input_species_population='WarpMCore/job9/m/x.population')
+        with self.assertRaises(WizardError) as ctx:
+            self._inputs(species_origin='1', input_species='Other',
+                         input_species_population=self.population)
+        self.assertIn("Species 'Other' is not in the population",
+                      str(ctx.exception))
+        os.remove(os.path.join(self.root, self.folder, 'Nuc_half1.mrc'))
+        with self.assertRaises(WizardError) as ctx:
+            self._inputs(species_origin='1',
+                         input_species_population=self.population)
+        self.assertIn('No map of the species', str(ctx.exception))
+
+    def test_relion_refinement(self):
+        """ As in the create population job: the last Relion volume. """
+        inputs = self._inputs(
+            species_origin='0', input_species_population=self.population,
+            **{'create_species.mask': 'mask.mrc',
+               'create_species.particles_relion': 'Refine3D/job121/run_data.star',
+               'create_species.diameter': '140'})
+        self.assertEqual(inputs, {
+            'volume': 'Refine3D/job121/run_class001.mrc',
+            'mask': 'mask.mrc', 'diameter': '140'})
+
+    def test_form(self):
+        """ The wizard opens from the mask and from the species population
+        (the mask field is hidden for a species kept as it is). """
+        form = ProcessingConfig.get_job_form(WarpMtoolsAddSpecies.name)
+        wizard = form['wizards'][0]
+        self.assertTrue(wizard['adaptor'].endswith('.WarpAddSpeciesMaskAdaptor'))
+        self.assertEqual(wizard['params'],
+                         ['create_species.mask', 'input_species_population'])
+
+
 if __name__ == '__main__':
     unittest.main()

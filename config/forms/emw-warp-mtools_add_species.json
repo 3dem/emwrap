@@ -5,9 +5,10 @@
         {
             "id": "mask",
             "label": "Mask wizard",
-            "adaptor": "emwrap.warp.wizards.WarpCreateSpeciesMaskAdaptor",
+            "adaptor": "emwrap.warp.wizards.WarpAddSpeciesMaskAdaptor",
             "params": [
-                "create_species.mask"
+                "create_species.mask",
+                "input_species_population"
             ]
         }
     ],
@@ -59,7 +60,7 @@
                             "pointerClass": "WarpPopulation",
                             "allowsEmpty": true,
                             "condition": "species_origin == 1",
-                            "help": "Required. The population where M refined the species to add: the .population file of that M job.\n\nThe species keeps its name, diameter, symmetry and mask."
+                            "help": "Required. The population where M refined the species to add: the .population file of that M job.\n\nThe species keeps its name, diameter, symmetry and mask. The wizard of this field shows that mask over the map of the species."
                         },
                         {
                             "name": "input_species",

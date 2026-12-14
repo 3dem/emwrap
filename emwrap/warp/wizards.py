@@ -21,7 +21,9 @@ import re
 
 from emwrap.base.wizards import (WizardAdaptor, WizardError,
                                  ExportTomoParticlesWizard, VolumeMaskWizard,
-                                 tomograms_from_optimisation_set)
+                                 tomograms_from_optimisation_set, to_bool)
+from . import m_species
+from .warp_mtools_add_species import WarpMtoolsAddSpecies
 
 
 class WarpExportParticlesAdaptor(WizardAdaptor):
@@ -125,3 +127,64 @@ class WarpCreateSpeciesMaskAdaptor(WizardAdaptor):
 
     def fromWizard(self, outputs, params):
         return {}
+
+
+# Maps of a species in its population, the first one found is shown with the
+# mask: the filtered map or, for a species that M has not refined yet, a
+# half map
+SPECIES_MAPS = ('_filt.mrc', '_half1.mrc')
+
+
+class WarpAddSpeciesMaskAdaptor(WarpCreateSpeciesMaskAdaptor):
+    """ emw-warp-mtools_add_species <-> VolumeMaskWizard
+
+    A species from a Relion refinement: as in emw-warp-mtools_create.
+
+    A species refined by M ('species_origin', taken from the population
+    'input_species_population'): its mask is shown over its map in that
+    population. The mask and the diameter are the ones the species has
+    there or, with 'change_species', the ones given in the form. OK changes
+    nothing.
+    """
+    Job = WarpMtoolsAddSpecies
+
+    def toWizard(self, params):
+        origin = str(params.get(self.Job.SPECIES_ORIGIN) or '').strip()
+        if origin != self.Job.ORIGIN_M:
+            return super().toWizard(params)
+
+        population = str(
+            params.get(self.Job.INPUT_SPECIES_POPULATION) or '').strip()
+        if not population:
+            raise WizardError("Select the population of the species "
+                              "before opening the wizard.")
+        if not os.path.exists(self.join(population)):
+            raise WizardError(f"The population was not found: {population}")
+        try:
+            speciesFile = m_species.species_file(
+                self.join(population), params.get(self.Job.INPUT_SPECIES))
+        except Exception as e:
+            raise WizardError(str(e)) from e
+        # As the population was given (a project path)
+        speciesFile = os.path.normpath(os.path.join(
+            os.path.dirname(population),
+            os.path.relpath(speciesFile, os.path.dirname(self.join(population)))))
+
+        maps = [m_species.species_sibling(speciesFile, suffix)
+                for suffix in SPECIES_MAPS]
+        volume = next((m for m in maps if os.path.exists(self.join(m))), None)
+        if volume is None:
+            raise WizardError(f"No map of the species was found "
+                              f"(expected {' or '.join(maps)}).")
+
+        # The fields of the form are hidden, and may hold old values,
+        # unless the species is changed
+        change = to_bool(params.get('change_species', False))
+        mask = str(params.get('create_species.mask') or '').strip() if change else ''
+        diameter = params.get('create_species.diameter') if change else None
+        return {
+            'volume': volume,
+            'mask': mask or m_species.species_sibling(speciesFile, '_mask.mrc'),
+            'diameter': diameter or m_species.species_params(
+                self.join(speciesFile)).get('DiameterAngstrom')
+        }
