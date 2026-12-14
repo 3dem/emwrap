@@ -67,6 +67,20 @@ def sources_with(sources, tomoNames):
     return {name: n for name, n in counts.items() if n}
 
 
+def tilt_series_by_source(sources, tomoNames):
+    """ {source name: the given tilt series it holds}, only for the sources
+    of ``population_sources`` that hold some. A tilt series in several
+    sources is given to the first one that has it (M does not let such a
+    tilt series have particles). """
+    left = set(tomoNames)
+    found = {}
+    for name, folder in sources.items():
+        if names := left & source_tomo_names(folder):
+            found[name] = names
+            left -= names
+    return found
+
+
 def choose_source(sources, tomoNames, sourceName=''):
     """ Source of a population to work on: the one named ``sourceName`` or,
     by default, the one with most of the tilt series ``tomoNames``.

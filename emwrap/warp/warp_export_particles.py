@@ -16,7 +16,7 @@
 
 import os
 import shutil
-from collections import defaultdict, Counter
+from collections import defaultdict, Counter, namedtuple
 
 from emtools.utils import Color
 from emtools.metadata import StarFile, Table, RelionStar
@@ -57,6 +57,72 @@ UNUSED_WARP_OUTPUTS = [
 ]
 
 
+# Folder of the job with one folder per source of the population, when the
+# particles of several sources are exported
+SOURCES = 'sources'
+
+# One run of ts_export_particles. From coordinates the job has one, in its
+# folder, with the Warp folder of the input tomograms. From an M population
+# it has one per source with input tomograms (a source is a Warp folder with
+# its own settings and tilt series, the ones refined by M): in the job
+# folder when it is one source, else each in sources/<name>.
+#   source: name of the source of the population ('' from coordinates)
+#   folder: folder of the run in the job ('' for the job folder)
+#   warpFolder: Warp folder with the tilt series to export from
+#   tomoNames: tilt series of the run (None: all the input ones)
+ExportRun = namedtuple('ExportRun',
+                       ['source', 'folder', 'warpFolder', 'tomoNames'])
+
+
+def merge_particles_stars(starFiles, outputStar):
+    """ Join in 'outputStar' the particles STAR files of the runs of an
+    export: the tables of the first one, with the optics groups and the
+    particles of all. Every run numbers its optics groups from 1, so they
+    are numbered again in the order of the files and named after their
+    number. Returns the number of particles. """
+    first = None
+    optics = particles = None
+    for starFile in starFiles:
+        tables = StarFile.getTablesDict(starFile, guessType=False)
+        if first is None:
+            first = tables
+        groups = {}
+        if (table := tables.get('optics')) is not None:
+            if optics is None:
+                optics = Table(table.getColumnNames())
+            for row in table:
+                values = row._asdict()
+                newId = len(optics) + 1
+                groups[str(values['rlnOpticsGroup'])] = newId
+                values['rlnOpticsGroup'] = newId
+                if 'rlnOpticsGroupName' in values:
+                    values['rlnOpticsGroupName'] = f'opticsGroup{newId}'
+                optics.addRowValues(**values)
+        table = tables.get('particles')
+        if table is None:
+            raise Exception(f"No particles table in {starFile}")
+        if particles is None:
+            particles = Table(table.getColumnNames())
+        elif table.getColumnNames() != particles.getColumnNames():
+            raise Exception(
+                f"The particles of {starFile} do not have the columns of "
+                f"{starFiles[0]}: {table.getColumnNames()}")
+        for row in table:
+            values = row._asdict()
+            if groups:
+                values['rlnOpticsGroup'] = groups[str(values['rlnOpticsGroup'])]
+            particles.addRowValues(**values)
+
+    merged = {'optics': optics, 'particles': particles}
+    with StarFile(outputStar, 'w') as sfOut:
+        sfOut.writeTimeStamp()
+        for name, table in first.items():
+            table = merged.get(name, table)
+            sfOut.writeTable(name, table, computeFormat='right',
+                             singleRow=len(table) == 1)
+    return len(particles)
+
+
 def particles_cs_by_tomogram(opticsTable, particlesTable):
     """ {rlnTomoName: spherical aberration} of the exported particles, from
     the optics group of the particles of each tomogram.
@@ -90,7 +156,7 @@ class WarpExportParticles(WarpBasePipeline):
         self._exportedParticleLookup = {}
         self._tomoLookup = {}
         self._speciesTable = None
-        self._source = None
+        self._runs = None
 
         if not self._register_output_only():
             self._export()
@@ -101,7 +167,6 @@ class WarpExportParticles(WarpBasePipeline):
 
     def _export(self):
         tomoTable, particlesStar = self._resolveInputs()
-        firstRow = tomoTable[0]
 
         self.log(f"Input tomograms: {Color.bold(self._inputTomogramsStar)}")
         self.log(f"Input particles: {Color.bold(particlesStar)}")
@@ -111,26 +176,48 @@ class WarpExportParticles(WarpBasePipeline):
         self.log(f"Input number of particles: {Color.green(len(particlesTable))}")
         self.writeInfo()
 
-        warpPath = self.project.join(firstRow.wrpTomostar)
-        warpFolder = os.path.dirname(os.path.dirname(warpPath))
-        if self._populationInput():
-            # Tilt series as refined by M, not the ones of the reconstruction
-            warpFolder, _ = self._populationSource(tomoTable)
-
-        total_pts, total_tomograms = self._buildAllCoordinates(particlesTable, tomoTable)
+        self._tomoLookup = self._buildTomoLookup(tomoTable)
+        self._exportedParticleLookup = {}
+        exported = list(self._iterExportedParticles(particlesTable, tomoTable))
+        runs, total_pts, total_tomograms = [], 0, 0
+        for run in self._exportRuns(tomoTable):
+            pts, tomograms = self._buildAllCoordinates(exported, run)
+            if pts:
+                runs.append(run)
+                total_pts += pts
+                total_tomograms += tomograms
+            if run.source:
+                self.log(f"Source {Color.green(run.source)}: {pts} particles "
+                         f"from {tomograms} tomograms")
+        if total_pts == 0:
+            raise Exception("No particles left to export after filtering.")
         self.log(f"Exporting {Color.green(total_pts)} particles "
                  f"from {Color.green(total_tomograms)} tomograms")
 
-        # Import inputs except tomostar, that might come from a different folder
-        self._importInputs(warpFolder, keys=['fs', 'fss', 'ts', 'tss'])
-        self.mkdir('Particles')
-
-        batch = Batch(id=self.name, path=self.path)
+        batches = []
+        for run in runs:
+            # Import inputs except tomostar, that might come from a different folder
+            self._importInputs(run.warpFolder, keys=['fs', 'fss', 'ts', 'tss'],
+                               dest=self._runPath(run) if run.folder else None)
+            self.mkdir(run.folder, 'Particles')
+            batch = Batch(id=f'{self.name}_{run.source}' if run.folder else self.name,
+                          path=self._runPath(run))
+            batches.append(batch)
+            if self._populationInput():
+                # Before the exports, so that a tilt series that can not be
+                # written for RELION stops the job at the start
+                self._writeRefinedTiltSeries(batch, exported, run)
         if self._populationInput():
-            # Before the export, so that a tilt series that can not be
-            # written for RELION stops the job at the start
-            self._writeRefinedTiltSeries(batch, particlesTable, tomoTable)
+            self._joinRefinedTiltSeries(runs)
 
+        for run, batch in zip(runs, batches):
+            self._exportRun(run, batch, tomoTable)
+
+    def _exportRun(self, run, batch, tomoTable):
+        """ Run ts_export_particles on the coordinates of a run, in its
+        folder. """
+        firstRow = next(row for row in tomoTable
+                        if self._inRun(run, self._normalizeTomoName(row.rlnTomoName)))
         subargs = self.get_subargs("ts_export_particles")
         outStar = "particles.star"
         args = Args({
@@ -148,7 +235,8 @@ class WarpExportParticles(WarpBasePipeline):
         if self.gpuList:
             args['--device_list'] = self.gpuList
 
-        self.log("Running ts_export_particles.")
+        self.log("Running ts_export_particles"
+                 + (f" (source {Color.green(run.source)})." if run.folder else "."))
         self.batch_execute('ts_export_particles', batch, args)
 
     def _output(self):
@@ -156,26 +244,39 @@ class WarpExportParticles(WarpBasePipeline):
         self.log("Generating output files.")
         batch = Batch(id=self.name, path=self.path)
 
-        # Rename Warp output STAR files that use the particles_ prefix
-        for suffix in ['optimisation_set', 'particles']:
-            fn = self.join(f'particles_{suffix}.star')
-            if os.path.exists(fn):
-                os.rename(fn, fn.replace('particles_', ''))
-
         ptsFn = self.join('particles.star')
         iosFn = self.join('optimisation_set.star')
 
-        if os.path.exists(ptsFn):
-            ptsTable = StarFile.getTableFromFile('particles', ptsFn)
-            if ptsTable and len(ptsTable):
-                self._postprocessParticlesStar(ptsFn)
-            else:
-                self.log(
-                    "WARNING: particles.star has an empty particles table; "
-                    "skipping post-processing. Check input coordinates and Warp export logs."
-                )
+        tomoTable, _ = self._resolveInputs()
+        runs = self._exportRuns(tomoTable)
+        runStars = []
+        for run in runs:
+            # Rename Warp output STAR files that use the particles_ prefix
+            for suffix in ['optimisation_set', 'particles']:
+                fn = self._runPath(run, f'particles_{suffix}.star')
+                if os.path.exists(fn):
+                    os.rename(fn, self._runPath(run, f'{suffix}.star'))
 
-        self._removeUnusedWarpOutputs()
+            runFn = self._runPath(run, 'particles.star')
+            if os.path.exists(runFn):
+                ptsTable = StarFile.getTableFromFile('particles', runFn)
+                if ptsTable and len(ptsTable):
+                    self._postprocessParticlesStar(runFn, run)
+                    runStars.append(runFn)
+                else:
+                    self.log(
+                        f"WARNING: {self._runLabel(run)}particles.star has an "
+                        f"empty particles table; skipping post-processing. "
+                        f"Check input coordinates and Warp export logs."
+                    )
+            self._removeUnusedWarpOutputs(run)
+
+        if any(run.folder for run in runs) and runStars:
+            # One particles.star for the job, with the particles of every source
+            n = merge_particles_stars(runStars, ptsFn)
+            self.log(f"Particles of {Color.green(len(runStars))} sources joined "
+                     f"in {Color.cyan(ptsFn)}: {Color.green(n)}")
+
         self._writeFilteredTomogramsStar()
         self._writeOptimisationSet()
 
@@ -242,27 +343,52 @@ class WarpExportParticles(WarpBasePipeline):
             raise Exception(f"Particles of the species not found: {ptsFile}")
         return self.toProjectPath(ptsFile)
 
-    def _populationSource(self, tomoTable):
-        """ Source of the population that holds the input tomograms: its
-        Warp folder (m/sources/<name>, with the tilt series refined by M)
-        and the names of the input tilt series that it has. Only their
-        particles are exported: a job exports from one Warp folder. """
-        if self._source is None:
-            wanted = {self._normalizeTomoName(row.wrpTomostar)
-                      for row in tomoTable}
-            try:
-                name, folder, found = m_species.choose_source(
-                    m_species.population_sources(
-                        self.project.join(self._populationInput())), wanted)
-            except Exception as e:
-                raise Exception(
-                    f"No source of the population {self._populationInput()} "
-                    f"could be used for the tilt series of "
-                    f"{self._inputTomogramsStar}: {e}") from e
-            self.log(f"Population source: {Color.green(name)} "
-                     f"({len(found)} of {len(wanted)} input tomograms)")
-            self._source = (folder, found)
-        return self._source
+    def _exportRuns(self, tomoTable):
+        """ The runs of ts_export_particles of the job (see ExportRun).
+
+        From an M population, one per source that holds input tomograms:
+        the particles of each are exported from its tilt series as refined
+        by M, not from the ones of the reconstruction. """
+        if self._runs is not None:
+            return self._runs
+
+        population = self._populationInput()
+        if not population:
+            warpPath = self.project.join(tomoTable[0].wrpTomostar)
+            warpFolder = os.path.dirname(os.path.dirname(warpPath))
+            self._runs = [ExportRun('', '', warpFolder, None)]
+            return self._runs
+
+        wanted = {self._normalizeTomoName(row.wrpTomostar) for row in tomoTable}
+        sources = m_species.population_sources(self.project.join(population))
+        bySource = m_species.tilt_series_by_source(sources, wanted)
+        if not bySource:
+            raise Exception(
+                f"None of the tilt series of {self._inputTomogramsStar} is "
+                f"in a source of the population {population} "
+                f"(sources: {', '.join(sources) or 'none with tilt series'}).")
+        for name, names in bySource.items():
+            self.log(f"Population source {Color.green(name)}: "
+                     f"{len(names)} of {len(wanted)} input tomograms")
+        several = len(bySource) > 1
+        self._runs = [
+            ExportRun(name, os.path.join(SOURCES, name) if several else '',
+                      sources[name], names)
+            for name, names in bySource.items()]
+        return self._runs
+
+    def _runPath(self, run, *paths):
+        """ Path of the folder of a run, or of a file in it. """
+        return self.join(run.folder, *paths) if run.folder or paths else self.path
+
+    @staticmethod
+    def _runLabel(run):
+        """ Start of a message about a run that is not the whole job. """
+        return f"source {run.source}: " if run.folder else ''
+
+    @staticmethod
+    def _inRun(run, tomoKey):
+        return run.tomoNames is None or tomoKey in run.tomoNames
 
     def _readSpeciesParticlesTable(self, particlesStar):
         """ Particles of the M species in the input tomograms, as a table
@@ -273,20 +399,19 @@ class WarpExportParticles(WarpBasePipeline):
             return self._speciesTable
         tomoTable = self._validateTomogramsStar(self._inputTomogramsStar)
         tomoLookup = self._buildTomoLookup(tomoTable)
-        _, inSource = self._populationSource(tomoTable)
+        runs = self._exportRuns(tomoTable)
         species = m_species.SpeciesParticles(self.project.join(particlesStar))
         table = Table(['rlnTomoName'] + WARP_COORD_COLUMNS
                       + ['rlnAngleRot', 'rlnAngleTilt', 'rlnAnglePsi'])
-        otherSource = Counter()
+        noSource = Counter()
         for _i, name, xyz, angles, _subset in species.rows():
             name = self._normalizeTomoName(name)
             tomoRow = tomoLookup.get(name)
             if tomoRow is None:
                 continue  # not one of the input tomograms
-            if name not in inSource:
-                # Input tomogram of another source of the population: its
-                # tilt series refined by M are not the ones of this export
-                otherSource[name] += 1
+            if not any(self._inRun(run, name) for run in runs):
+                # Without the tilt series refined by M to export from
+                noSource[name] += 1
                 continue
             ps = RelionStar.getTomoPixelSize(tomoRow)
             table.addRowValues(
@@ -298,12 +423,11 @@ class WarpExportParticles(WarpBasePipeline):
         self.log(f"Species particles in the input tomograms: "
                  f"{Color.green(len(table))} of {len(species)} "
                  f"({species.samples} temporal sample(s))")
-        if otherSource:
-            self.log(f"WARNING: {sum(otherSource.values())} particles of "
-                     f"{len(otherSource)} input tomograms are not exported: "
-                     f"their tilt series are in another source of the "
-                     f"population (one job per source is needed), e.g. "
-                     f"{', '.join(sorted(otherSource)[:3])}")
+        if noSource:
+            self.log(f"WARNING: {sum(noSource.values())} particles of "
+                     f"{len(noSource)} input tomograms are not exported: "
+                     f"their tilt series are in no source of the "
+                     f"population, e.g. {', '.join(sorted(noSource)[:3])}")
         self._speciesTable = table
         return table
 
@@ -495,27 +619,30 @@ class WarpExportParticles(WarpBasePipeline):
                 particlesTable, tomoTable):
             self._exportedParticleLookup[(tomoKey, particleId)] = row._asdict()
 
-    def _buildAllCoordinates(self, particlesTable, tomoTable):
-        """Build Warp input coordinates and copy required tomostar files."""
-        outStarFile = self.join('all_coordinates.star')
-        self.log(f"Writing output star file: {Color.bold(outStarFile)}")
-        self._tomoLookup = self._buildTomoLookup(tomoTable)
-        self._exportedParticleLookup = {}
+    def _buildAllCoordinates(self, exported, run):
+        """ Build the Warp input coordinates of a run, from the particles to
+        export (as _iterExportedParticles gives them), and copy the tomostar
+        files it needs, in its folder. Nothing is left for a run without
+        particles. Returns (number of particles, number of tomograms). """
+        os.makedirs(self._runPath(run), exist_ok=True)
+        outStarFile = self._runPath(run, 'all_coordinates.star')
 
         totalPts = 0
         totalTomograms = 0
-        outTM = self.mkdir(self.TM)
+        outTM = self._runPath(run, self.TM)
         copiedTomostars = set()
         currentTomo = None
 
         with StarFile(outStarFile, 'w') as sfOut:
             newTable = None
 
-            for tomoKey, tomoRow, row, particleId in self._iterExportedParticles(
-                    particlesTable, tomoTable):
+            for tomoKey, tomoRow, row, particleId in exported:
+                if not self._inRun(run, tomoKey):
+                    continue
                 if tomoKey != currentTomo:
                     currentTomo = tomoKey
                     totalTomograms += 1
+                    os.makedirs(outTM, exist_ok=True)
                     tomostar = self.project.join(tomoRow.wrpTomostar)
                     if tomostar not in copiedTomostars:
                         dst = os.path.join(outTM, os.path.basename(tomostar))
@@ -533,8 +660,11 @@ class WarpExportParticles(WarpBasePipeline):
                 totalPts += 1
 
         if totalPts == 0:
-            raise Exception("No particles left to export after filtering.")
-
+            os.remove(outStarFile)
+            if run.folder and not os.listdir(self._runPath(run)):
+                os.rmdir(self._runPath(run))
+        else:
+            self.log(f"Written star file: {Color.bold(outStarFile)}")
         return totalPts, totalTomograms
 
     def _collectExportedTomoNames(self, particlesTable, tomoTable):
@@ -545,15 +675,26 @@ class WarpExportParticles(WarpBasePipeline):
                 particlesTable, tomoTable)
         }
 
-    def _writeRefinedTiltSeries(self, batch, particlesTable, tomoTable):
-        """ Write the tilt series with particles to export as M refined them
-        (image warp and defocus of every tilt), in the RELION data model:
-        tomograms.star will point to them, not to the ones of the input. """
-        names = self._collectExportedTomoNames(particlesTable, tomoTable)
-        self.log("Writing the tilt series refined by M in the RELION data model.")
+    def _writeRefinedTiltSeries(self, batch, exported, run):
+        """ Write the tilt series of a run with particles to export as M
+        refined them (image warp and defocus of every tilt), in the RELION
+        data model: tomograms.star will point to them, not to the ones of
+        the input. They are written in the folder of the run. """
+        names = {tomoKey for tomoKey, _tomoRow, _row, _particleId in exported
+                 if self._inRun(run, tomoKey)}
+        self.log(f"Writing the tilt series refined by M in the RELION data "
+                 f"model{f' (source {run.source})' if run.folder else ''}.")
         relion_convert.write_refined_tilt_series(
-            self, batch, self.join(self.TS),
+            self, batch, self._runPath(run, self.TS),
             self.project.join(self._inputTomogramsStar), names)
+
+    def _joinRefinedTiltSeries(self, runs):
+        """ With several sources, one list of the tilt series refined by M
+        in the job folder (each source wrote its own in its folder). """
+        if any(run.folder for run in runs):
+            relion_convert.join_refined_tilt_series(
+                [self._runPath(run, relion_convert.REFINED_STAR) for run in runs],
+                self.join(relion_convert.REFINED_STAR))
 
     def _refinedTiltSeries(self):
         """ Columns of tomograms.star of the tilt series refined by M (see
@@ -715,8 +856,9 @@ class WarpExportParticles(WarpBasePipeline):
             outputColumns.extend(RELION5_CENTERED_COORD_COLUMNS)
         return outputColumns
 
-    def _postprocessParticlesStar(self, ptsFn):
-        """Fix paths, tomogram names, and restore Relion 5 centered coordinates."""
+    def _postprocessParticlesStar(self, ptsFn, run):
+        """ Fix paths (Warp writes them from the folder of the run), tomogram
+        names, and restore Relion 5 centered coordinates. """
         self._ensureExportedParticleLookup()
         pathLabels = ['rlnImageName', 'rlnCtfImage']
         starFnOut = ptsFn.replace('.star', '_fixed.star')
@@ -756,7 +898,7 @@ class WarpExportParticles(WarpBasePipeline):
                                 rowDict.pop(col, None)
                             for label in pathLabels:
                                 if label in rowDict:
-                                    rowDict[label] = self.join(rowDict[label])
+                                    rowDict[label] = self._runPath(run, rowDict[label])
 
                             newTable.addRowValues(**rowDict)
                     else:
@@ -770,13 +912,19 @@ class WarpExportParticles(WarpBasePipeline):
         shutil.copy(ptsFn, ptsFn.replace('.star', '_original.star'))
         shutil.move(starFnOut, ptsFn)
 
-    def _removeUnusedWarpOutputs(self):
-        """Remove Warp outputs that are not needed downstream."""
-        for fn in UNUSED_WARP_OUTPUTS:
-            path = self.join(fn)
+    def _removeUnusedWarpOutputs(self, run):
+        """ Remove the Warp outputs of a run that are not needed downstream:
+        in the folder of a source, also its optimisation set (the one of
+        the job is in the job folder). """
+        unused = list(UNUSED_WARP_OUTPUTS)
+        if run.folder:
+            unused.append('optimisation_set.star')
+        for fn in unused:
+            path = self._runPath(run, fn)
             if os.path.exists(path):
                 os.remove(path)
-                self.log(f"Removed unused Warp output: {Color.bold(fn)}")
+                self.log(f"Removed unused Warp output: "
+                         f"{Color.bold(os.path.join(run.folder, fn))}")
 
 
 if __name__ == '__main__':

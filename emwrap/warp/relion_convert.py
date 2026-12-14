@@ -212,6 +212,25 @@ def write_refined_tilt_series(pipeline, batch, xmlFolder, inputStar, names):
     return outputStar
 
 
+def join_refined_tilt_series(starFiles, outputStar):
+    """ Write in 'outputStar' the tilt series of several files written by
+    write_refined_tilt_series (one per source of a population), which keep
+    their STAR files where they are. """
+    joined = None
+    for starFile in starFiles:
+        table = StarFile.getTableFromFile('global', starFile, guessType=False)
+        if joined is None:
+            joined = Table(table.getColumnNames())
+        elif table.getColumnNames() != joined.getColumnNames():
+            raise Exception(
+                f"The tilt series of {starFile} do not have the columns of "
+                f"{starFiles[0]}: {table.getColumnNames()}")
+        for row in table:
+            joined.addRow(row)
+    _write_table('global', joined, outputStar)
+    return outputStar
+
+
 def refined_tilt_series(starFile):
     """ {tilt series name: {column: value}} with the columns of the 'global'
     table to set in a tomograms.star for the tilt series of 'starFile'

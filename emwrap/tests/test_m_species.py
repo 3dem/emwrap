@@ -1,8 +1,8 @@
 """
 Particles of an M species (emwrap.warp.m_species): reading the particles
 file, choosing the species of a population and selecting a subset by
-position, as used by Warp Export Particles ('M population') and by
-emw-warp-mtools_subset.
+position, as used by Warp Export Particles ('M population', one run per
+source of the population) and by emw-warp-mtools_subset.
 
     python -m unittest emwrap.tests.test_m_species
 
@@ -172,8 +172,9 @@ class TestMSpecies(unittest.TestCase):
             self.assertEqual(f.read(), g.read())
 
 
-class TestExportFromSource(unittest.TestCase):
-    """ An export from a population takes the particles of one source. """
+class TestExportFromSources(unittest.TestCase):
+    """ An export from a population takes the particles of every source
+    that has input tomograms, each in a run of its own. """
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -210,37 +211,150 @@ class TestExportFromSource(unittest.TestCase):
         job.project = type('P', (), {'join': staticmethod(lambda p: p)})
         job._inputTomogramsStar = 'WarpCtfRec/job001/tomograms.star'
         job._validateTomogramsStar = lambda star: tomograms
-        job._speciesTable = job._source = None
+        job._speciesTable = job._runs = None
         self.logs = []
         job.log = self.logs.append
-        return job
+        return job, tomograms
 
-    def test_particles_of_the_source(self):
+    def test_tilt_series_by_source(self):
+        self._source('A', ['ts1', 'ts3'])
+        self._source('B', ['ts2', 'ts3'])
+        self._source('C', ['ts9'])
+        sources = m_species.population_sources(self.population)
+        # ts3 is in two sources: given to the first; C has none of them
+        self.assertEqual(
+            m_species.tilt_series_by_source(sources, ['ts1', 'ts2', 'ts3', 'x']),
+            {'A': {'ts1', 'ts3'}, 'B': {'ts2'}})
+        self.assertEqual(m_species.tilt_series_by_source(sources, ['x']), {})
+
+    def test_one_run_per_source(self):
         self._source('A', ['ts1', 'ts3'])
         self._source('B', ['ts2'])
-        job = self._job(['ts1', 'ts2', 'ts3'])
+        job, tomograms = self._job(['ts1', 'ts2', 'ts3'])
         table = job._readSpeciesParticlesTable(self.particles)
-        # ts2 is an input tomogram, but of the source that is not exported
-        self.assertEqual([r.rlnTomoName for r in table], ['ts1', 'ts1'])
-        self.assertEqual([r.rlnCoordinateX for r in table], [10.0, 50.0])
-        self.assertEqual(os.path.basename(job._populationSource(None)[0]), 'A')
-        self.assertTrue(any('WARNING: 2 particles of 1 input tomograms'
-                            in str(m) for m in self.logs))
+        # The particles of the input tomograms of both sources
+        self.assertEqual([r.rlnTomoName for r in table],
+                         ['ts1', 'ts1', 'ts2', 'ts2'])
+        self.assertEqual([r.rlnCoordinateX for r in table],
+                         [10.0, 50.0, 10.0, 90.0])
+        self.assertFalse(any('WARNING' in str(m) for m in self.logs))
+        runs = job._exportRuns(tomograms)
+        self.assertEqual([(r.source, r.folder, os.path.basename(r.warpFolder),
+                           r.tomoNames) for r in runs],
+                         [('A', 'sources/A', 'A', {'ts1', 'ts3'}),
+                          ('B', 'sources/B', 'B', {'ts2'})])
 
     def test_all_in_one_source(self):
         self._source('A', ['ts1', 'ts2'])
-        job = self._job(['ts1', 'ts2'])
+        self._source('B', ['ts7'])
+        job, tomograms = self._job(['ts1', 'ts2'])
         table = job._readSpeciesParticlesTable(self.particles)
         self.assertEqual(len(table), 4)
         self.assertFalse(any('WARNING' in str(m) for m in self.logs))
+        # One source: exported in the job folder, as from coordinates
+        runs = job._exportRuns(tomograms)
+        self.assertEqual([(r.source, r.folder) for r in runs], [('A', '')])
 
-    def test_source_error_keeps_the_cause(self):
+    def test_tomogram_in_no_source(self):
+        self._source('A', ['ts1'])
+        job, _ = self._job(['ts1', 'ts2'])
+        table = job._readSpeciesParticlesTable(self.particles)
+        self.assertEqual([r.rlnTomoName for r in table], ['ts1', 'ts1'])
+        self.assertTrue(any('WARNING: 2 particles of 1 input tomograms'
+                            in str(m) for m in self.logs))
+
+    def test_no_source_with_the_tomograms(self):
         self._source('A', ['ts7'])
-        job = self._job(['ts1'])
+        job, _ = self._job(['ts1'])
         with self.assertRaises(Exception) as ctx:
             job._readSpeciesParticlesTable(self.particles)
-        self.assertIn("None of the input tilt series is in the source 'A'",
-                      str(ctx.exception))
+        self.assertIn("is in a source of the population", str(ctx.exception))
+        self.assertIn("(sources: A)", str(ctx.exception))
+
+    def test_run_from_coordinates(self):
+        job, tomograms = self._job(['ts1'])
+        job._args = {'particles_origin': '0'}
+        runs = job._exportRuns(tomograms)
+        self.assertEqual([(r.source, r.folder, r.tomoNames) for r in runs],
+                         [('', '', None)])
+        self.assertTrue(job._inRun(runs[0], 'any'))
+
+
+PARTICLES_STAR = '''
+data_general
+
+_rlnTomoSubTomosAre2DStacks 1
+
+data_optics
+
+loop_
+_rlnOpticsGroup #1
+_rlnOpticsGroupName #2
+_rlnSphericalAberration #3
+{optics}
+data_particles
+
+loop_
+_rlnTomoName #1
+_rlnTomoParticleId #2
+_rlnOpticsGroup #3
+_rlnImageName #4
+{particles}
+'''
+
+
+class TestMergeParticlesStars(unittest.TestCase):
+    """ The particles of the sources of an export joined in one file. """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _star(self, name, optics, particles):
+        path = os.path.join(self.tmp.name, name)
+        with open(path, 'w') as f:
+            f.write(PARTICLES_STAR.format(optics=optics, particles=particles))
+        return path
+
+    def test_merge(self):
+        from emtools.metadata import StarFile
+        from emwrap.warp.warp_export_particles import merge_particles_stars
+        a = self._star('a.star',
+                       '1 opticsGroup1 2.70\n2 opticsGroup2 2.65\n',
+                       'ts1 1 1 a/ts1_1.mrcs\nts1 2 1 a/ts1_2.mrcs\n'
+                       'ts3 1 2 a/ts3_1.mrcs\n')
+        b = self._star('b.star', '1 opticsGroup1 2.81\n',
+                       'ts2 1 1 b/ts2_1.mrcs\n')
+        out = os.path.join(self.tmp.name, 'particles.star')
+        self.assertEqual(merge_particles_stars([a, b], out), 4)
+
+        tables = StarFile.getTablesDict(out, guessType=False)
+        self.assertEqual(list(tables), ['general', 'optics', 'particles'])
+        self.assertEqual(
+            [(str(r.rlnOpticsGroup), r.rlnOpticsGroupName,
+              str(r.rlnSphericalAberration)) for r in tables['optics']],
+            [('1', 'opticsGroup1', '2.70'), ('2', 'opticsGroup2', '2.65'),
+             ('3', 'opticsGroup3', '2.81')])
+        # The particles of the second file are of its group, now the third
+        self.assertEqual(
+            [(r.rlnTomoName, str(r.rlnOpticsGroup), r.rlnImageName)
+             for r in tables['particles']],
+            [('ts1', '1', 'a/ts1_1.mrcs'), ('ts1', '1', 'a/ts1_2.mrcs'),
+             ('ts3', '2', 'a/ts3_1.mrcs'), ('ts2', '3', 'b/ts2_1.mrcs')])
+
+    def test_other_columns(self):
+        from emwrap.warp.warp_export_particles import merge_particles_stars
+        a = self._star('a.star', '1 opticsGroup1 2.70\n', 'ts1 1 1 a.mrcs\n')
+        b = self._star('b.star', '1 opticsGroup1 2.70\n', 'ts2 1 1 b.mrcs\n')
+        with open(b) as f:
+            text = f.read().replace('_rlnImageName', '_rlnCtfImage')
+        with open(b, 'w') as f:
+            f.write(text)
+        with self.assertRaises(Exception) as ctx:
+            merge_particles_stars([a, b], os.path.join(self.tmp.name, 'o.star'))
+        self.assertIn('do not have the columns', str(ctx.exception))
 
 
 class TestExportedOptics(unittest.TestCase):

@@ -218,6 +218,27 @@ class TestRefinedTiltSeries(unittest.TestCase):
         self.assertEqual(rc.refined_columns(columns, refined), columns)
         self.assertEqual(rc.refined_columns(columns, {}), columns)
 
+    def test_join(self):
+        """ The tilt series of two sources of a population in one list. """
+        columns = ['rlnTomoName', rc.TS_STAR_COLUMN, 'rlnTomoDeformationType']
+        a, b = f'{self.job}/a.star', f'{self.job}/b.star'
+        _write(a, 'global', columns,
+               [('TS_1', f'{self.job}/sources/A/tilt_series/TS_1.star', 'spline'),
+                ('TS_2', f'{self.job}/sources/A/tilt_series/TS_2.star', 'spline')])
+        _write(b, 'global', columns,
+               [('TS_3', f'{self.job}/sources/B/tilt_series/TS_3.star', 'spline')])
+        star = rc.join_refined_tilt_series([a, b], f'{self.job}/{rc.REFINED_STAR}')
+        refined = rc.refined_tilt_series(star)
+        self.assertEqual(sorted(refined), ['TS_1', 'TS_2', 'TS_3'])
+        self.assertEqual(refined['TS_3'][rc.TS_STAR_COLUMN],
+                         f'{self.job}/sources/B/tilt_series/TS_3.star')
+
+        _write(b, 'global', columns[:2],
+               [('TS_3', f'{self.job}/sources/B/tilt_series/TS_3.star')])
+        with self.assertRaises(Exception) as ctx:
+            rc.join_refined_tilt_series([a, b], f'{self.job}/other.star')
+        self.assertIn('do not have the columns', str(ctx.exception))
+
     def test_missing(self):
         pipeline = FakePipeline(self.project)
         with self.assertRaises(Exception):
