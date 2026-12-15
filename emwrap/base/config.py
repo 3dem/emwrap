@@ -402,8 +402,23 @@ class ProcessingConfig:
         return cls.get_queues_dict().get(queue_name, None)
 
     @classmethod
+    def get_job_aliases(cls):
+        """ Job types merged into another one: {old type: new type}
+        ('job_aliases' of the config, see get_job_type). """
+        return cls._get_config('job_aliases')
+
+    @classmethod
+    def get_job_type(cls, jobtype):
+        """ Return the job type that handles this one: the same type or,
+        for a type that was merged into another one, that other type
+        ('job_aliases' of the config: {old type: type that replaces it};
+        jobs saved with the old type keep it and their folder, new jobs
+        are created with the new one). """
+        return cls.get_job_aliases().get(jobtype, jobtype)
+
+    @classmethod
     def get_job_conf(cls, jobtype):
-        return cls.get_jobs().get(jobtype)
+        return cls.get_jobs().get(cls.get_job_type(jobtype))
 
     @classmethod
     def is_job_visible(cls, jobtype):
@@ -418,9 +433,10 @@ class ProcessingConfig:
 
     @classmethod
     def get_job_form_file(cls, jobtype):
-        """ Form of a job type: from the site forms folder if it is there
-        (a site job, or an override of a built-in form), else built-in. """
-        fn = f'{jobtype}.json'
+        """ Form of a job type (or of the type it was merged into, see
+        get_job_type): from the site forms folder if it is there (a site
+        job, or an override of a built-in form), else built-in. """
+        fn = f'{cls.get_job_type(jobtype)}.json'
         if site_dir := cls.get_site_forms_dir():
             site_file = os.path.join(site_dir, fn)
             if os.path.exists(site_file):
@@ -429,7 +445,7 @@ class ProcessingConfig:
 
     @classmethod
     def get_job_form(cls, jobtype):
-        if jobtype in cls.get_jobs():
+        if cls.get_job_type(jobtype) in cls.get_jobs():
             jsonFile = cls.get_job_form_file(jobtype)
             if os.path.exists(jsonFile):
                 job_form = _load_json(jsonFile)

@@ -70,6 +70,7 @@
         },
         "DENOISET": {"launcher": "${SITE_SCRIPTS}/denoiset.sh"},
         "MISSALIGNMENT": {"launcher": "${SITE_SCRIPTS}/missalignment.sh"},
-        "MASKSEG": {"launcher": "${SITE_SCRIPTS}/maskseg.sh"}
+        "MASKSEG": {"launcher": "${SITE_SCRIPTS}/maskseg.sh"},
+        "RELION_WARP_CONVERT": {"launcher": "${SITE_SCRIPTS}/relion_warp_convert.sh"}
     }
 }

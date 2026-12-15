@@ -17,7 +17,7 @@
         "emw-warp-mctf": {"launcher": "emwrap.warp.warp_mctf", "label": "Warp Motion and CTF", "output": "WarpMctf"},
         "emw-warp-tsalign": {"launcher": "emwrap.warp.warp_tsalign", "label": "Warp Tilt Series Alignment", "output": "WarpTsAlign"},
         "emw-missalignment": {"launcher": "emwrap.missalignment.miss_alignment", "label": "MissAlignment", "output": "MissAlignment"},
-        "emw-warp-ctfrec": {"launcher": "emwrap.warp.warp_ctfrec", "label": "Warp CTF and Reconstruction", "output": "WarpCtfRec"},
+        "emw-warp-reconstruct": {"launcher": "emwrap.warp.warp_reconstruct", "label": "Warp Reconstruction", "output": "WarpReconstruct"},
         "emw-warp-otf": {"launcher": "emwrap.warp.warp_otf", "label": "Warp OTF Preprocessing", "output": "WarpOtf"},
         "emw-pytom-create_template": {"launcher": "emwrap.pytom.pytom_create_template", "label": "PyTom Create Template", "output": "PyTom"},
         "emw-pytom": {"launcher": "emwrap.pytom.pytom_pipeline", "label": "PyTom Template Matching", "output": "PyTom"},
@@ -27,9 +27,11 @@
         "emw-relion-mask_create": {"launcher": "emwrap.relion.mask_create"},
         "emw-relion-transform_volume": {"launcher": "emwrap.relion.transform_volume", "label": "Relion Transform Volume", "output": "TransformVolume"},
         "emw-warp-mtools_create": {"launcher": "emwrap.warp.warp_mtools_create", "label": "Warp M Create Population", "output": "WarpMCreatePopulation"},
+        "emw-warp-mtools_add_species": {"launcher": "emwrap.warp.warp_mtools_add_species", "label": "Warp M Add Species", "output": "WarpMAddSpecies"},
         "emw-warp-mcore": {"launcher": "emwrap.warp.warp_mcore", "label": "Warp MCore Refine", "output": "WarpMCore"},
         "emw-warp-estimate_weights": {"launcher": "emwrap.warp.warp_estimate_weights", "label": "Warp Estimate Weights", "output": "WarpEstimateWeights"},
         "emw-warp-mtools_resample": {"launcher": "emwrap.warp.warp_mtools_resample", "label": "Warp M Resample", "output": "WarpMResample"},
+        "emw-warp-mtools_subset": {"launcher": "emwrap.warp.warp_mtools_subset", "label": "Warp M Subset Species", "output": "WarpMSubset"},
         "relion.motioncorr.tomo": {"launcher": "emwrap.relion.native", "label": "Relion Motion Correction", "output": "TiltSeries"},
         "relion.ctffind.tomo": {"launcher": "emwrap.relion.native", "label": "Relion CTF Estimation", "output": "TiltSeries"},
         "relion.reconstructtomograms": {"launcher": "emwrap.relion.native", "label": "Relion Reconstruct Tomograms", "output": "Tomograms"},
@@ -45,6 +47,9 @@
         "emw-import-movies": {"launcher": "emwrap.base.import_movies", "label": "Import Movies", "output": "Import", "package": "spa"},
         "emw-preprocessing": {"launcher": "emwrap.mix.preprocessing_pipeline", "label": "SPA Preprocessing", "output": "Preprocess", "package": "spa"},
         "emw-rln2d": {"launcher": "emwrap.relion.classify2d_pipeline", "label": "Relion 2D Classification (batches)", "output": "Class2D", "package": "spa"}
+    },
+    "job_aliases": {
+        "emw-warp-ctfrec": "emw-warp-reconstruct"
     },
     "packages": [
         {"name": "emwrap"},

@@ -1,0 +1,11 @@
+#!/bin/bash
+
+# relion-warp-convert (https://github.com/3dem/relion-warp-convert): any
+# environment where it is installed (it only needs warpylib), for example
+# the one of Miss-Alignment:
+#   pip install git+https://github.com/3dem/relion-warp-convert.git
+source /path/to/miniforge3/etc/profile.d/conda.sh   # adjust path if conda lives elsewhere
+
+conda activate miss-alignment
+
+"$@"

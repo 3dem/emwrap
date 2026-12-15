@@ -210,7 +210,7 @@ class Ctfrec:
     def __init__(self, gpus, perdevice):
         self.argsJson = {
             "acquisition": acquisition,
-            "emw-warp-ctfrec": {
+            "emw-warp-reconstruct": {
                 "gpu": gpus,
                 "ts_ctf": {
                     "extra_args": {
@@ -232,8 +232,8 @@ class Ctfrec:
         }
 
     def run(self, inputJob):
-        cmd = 'emw-relion -r "python -m emwrap.warp.warp_ctfrec --json {argsFn} -i {inputStr}" -w'
-        runJob(cmd, self.argsJson, inputJob, 'warp_ctfrec')
+        cmd = 'emw-relion -r "python -m emwrap.warp.warp_reconstruct --json {argsFn} -i {inputStr}" -w'
+        runJob(cmd, self.argsJson, inputJob, 'warp_reconstruct')
 
     @staticmethod
     def run_all(inputJob):
