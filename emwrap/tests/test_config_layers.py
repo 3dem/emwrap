@@ -158,6 +158,12 @@ class TestConfigLayers(unittest.TestCase):
         self.assertEqual(ProcessingConfig.get_workflow_file(wid), site_wf)
         self.assertEqual(ProcessingConfig.get_workflow(wid)['name'], 'Site copy')
         self.assertEqual(os.stat(builtin_wf).st_mtime_ns, builtin_mtime)
+        # The built-in one is still there for who asks for it
+        self.assertEqual(ProcessingConfig.get_workflow_file(wid, site=False), builtin_wf)
+        self.assertNotEqual(ProcessingConfig.get_workflow(wid, site=False)['name'],
+                            'Site copy')
+        with self.assertRaisesRegex(Exception, 'already exists'):
+            ProcessingConfig.save_workflow(wid, {'jobs': []}, overwrite=False)
 
         workflows = {wf['id']: wf for wf in ProcessingConfig.get_workflows()}
         self.assertEqual(workflows[wid]['category'], 'site')
@@ -223,6 +229,19 @@ class TestConfigLayers(unittest.TestCase):
                 ProcessingConfig.check_config()
         self.assertIn('Invalid JSON', str(cm.exception))
         self.assertIn('no job with id no-such-job', str(cm.exception))
+
+        # The same in the rows of the reports (EMhub config page)
+        rows = {(r['kind'], r['name']): r for r in ProcessingConfig.get_layer_rows()}
+        self.assertEqual(rows[('layer', 'site')]['value'], self.site_file)
+        self.assertEqual(rows[('layer', 'builtin')]['status'], 'ok')
+        self.assertEqual(rows[('entry', 'emw-maskseg')]['status_label'], 'Overrides built-in')
+        self.assertEqual(rows[('entry', 'X')]['section'], 'programs')
+        self.assertEqual(rows[('form', 'emw-import-ts.json')]['status'], 'error')
+        self.assertIn('no job', rows[('form', 'no-such-job.json')]['details'])
+        report = ProcessingConfig.get_config_report()
+        jobs = {r['name']: r for r in report['job_rows']}
+        self.assertEqual(jobs['emw-maskseg']['origin'], 'builtin+site')
+        self.assertEqual(len(report['layer_rows']), len(rows))
 
 
 if __name__ == '__main__':

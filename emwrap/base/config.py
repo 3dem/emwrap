@@ -478,14 +478,14 @@ class ProcessingConfig:
                 validate_param(param)
 
     @classmethod
-    def get_workflow_file(cls, workflowId, internal=True):
+    def get_workflow_file(cls, workflowId, internal=True, site=True):
         """ Return the file of a workflow: from the site workflows folder
-        (a site workflow or an override of a built-in one), the built-in
-        workflows folder or, with internal=True, its 'internal' sub-folder
-        (code and tests only). Returns the path in the built-in workflows
-        folder when not found. """
+        (a site workflow or an override of a built-in one, unless
+        site=False), the built-in workflows folder or, with internal=True,
+        its 'internal' sub-folder (code and tests only). Returns the path
+        in the built-in workflows folder when not found. """
         fn = f'{workflowId}.json'
-        if site_dir := cls.get_site_workflows_dir():
+        if site and (site_dir := cls.get_site_workflows_dir()):
             site_file = os.path.join(site_dir, fn)
             if os.path.exists(site_file):
                 return site_file
@@ -497,8 +497,9 @@ class ProcessingConfig:
         return workflowFile
 
     @classmethod
-    def get_workflow(cls, workflowId, internal=True):
-        workflowFile = cls.get_workflow_file(workflowId, internal=internal)
+    def get_workflow(cls, workflowId, internal=True, site=True):
+        workflowFile = cls.get_workflow_file(workflowId, internal=internal,
+                                             site=site)
         if not os.path.exists(workflowFile):
             raise Exception(f"Workflow file: {Color.red(workflowFile)} does not exists.")
 
@@ -587,10 +588,11 @@ class ProcessingConfig:
         return path
 
     @classmethod
-    def save_workflow(cls, workflowId, workflowDef):
+    def save_workflow(cls, workflowId, workflowDef, overwrite=True):
         """ Save a workflow in the site workflows folder. Saving a built-in
         workflow writes a site copy with the same id, which overrides it.
-        Internal workflows can not be saved. """
+        Internal workflows can not be saved. With overwrite=False, raise if
+        the site file already exists. """
         if os.path.exists(os.path.join(cls.get_internal_workflows_dir(),
                                        f'{workflowId}.json')):
             raise Exception(f"Internal workflow {workflowId} can not be edited.")
@@ -600,6 +602,9 @@ class ProcessingConfig:
         site_dir = cls.get_site_workflows_dir()
         workflowFile = cls.check_writable(
             os.path.join(site_dir or '', f'{workflowId}.json'))
+        if not overwrite and os.path.exists(workflowFile):
+            raise Exception(f"The site workflow {workflowId} already exists: "
+                            f"{workflowFile}")
         os.makedirs(site_dir, exist_ok=True)
         Path.writeJsonAtomic(workflowFile, workflowDef)
 
@@ -735,6 +740,9 @@ class ProcessingConfig:
                 'name': wf['file'],
                 'workflow_id': wf['id'],
                 'category': wf['category'],
+                'path': wf['path'],
+                'overrides': wf.get('overrides', False),
+                'parseError': wf.get('parseError'),
             }
             for wf in workflows
         ]
@@ -828,6 +836,7 @@ class ProcessingConfig:
             form_file = cls.get_job_form_file(job_name)
             job_rows.append({
                 'name': job_name,
+                'origin': cls.get_origin('jobs', job_name),
                 'launcher': launcher_info['display'],
                 'launcher_status': launcher_info['status'],
                 'launcher_status_label': launcher_info['status_label'],
@@ -842,6 +851,7 @@ class ProcessingConfig:
             launcher_info = cls.get_launcher_info(program_conf)
             program_rows.append({
                 'name': program_name,
+                'origin': cls.get_origin('programs', program_name),
                 'launcher': launcher_info['display'],
                 'launcher_status': launcher_info['status'],
                 'launcher_status_label': launcher_info['status_label']
@@ -853,7 +863,8 @@ class ProcessingConfig:
             'workflow_rows': workflow_rows,
             'job_rows': job_rows,
             'program_rows': program_rows,
-            'queue_rows': cls.get_queue_rows()
+            'queue_rows': cls.get_queue_rows(),
+            'layer_rows': cls.get_layer_rows()
         }
 
     @classmethod
@@ -930,59 +941,108 @@ class ProcessingConfig:
                             f"error(s):\n  " + '\n  '.join(errors))
 
     @classmethod
+    def get_layer_rows(cls):
+        """ Rows describing the config layers, for the reports: kind
+        ('layer', 'entry', 'form' or 'variable'), section, name, value,
+        status ('ok', 'warning' or 'error'), status_label and details.
+        Entries and forms are the site ones (additions or overrides of
+        built-in ones); site forms that do not parse or have no job are
+        errors, with the message in details. """
+        cls._get_config()
+        rows = []
+        for layer in cls.get_layers():
+            row = {'kind': 'layer', 'section': 'layer', 'name': layer['layer'],
+                   'value': layer['file'], 'status': 'ok',
+                   'status_label': 'File',
+                   'details': ', '.join(f"{k}: {layer[k]}"
+                                        for k in ('forms', 'workflows', 'scripts')
+                                        if layer.get(k))}
+            if not layer['file']:
+                row['status'] = 'warning'
+                if layer.get('inline'):
+                    row.update(value='Inline JSON in EMWRAP_CONFIG',
+                               status_label='Deprecated',
+                               details='Use the path of a site file '
+                                       f'({CONFIG_FILE_NAME}).')
+                else:
+                    row.update(value='EMWRAP_CONFIG is not set',
+                               status_label='Unset', details='')
+            rows.append(row)
+
+        for section, names in sorted(cls._origins.items()):
+            for name, origin in sorted(names.items()):
+                if origin != BUILTIN:
+                    rows.append({'kind': 'entry', 'section': section,
+                                 'name': name, 'value': origin, 'status': 'ok',
+                                 'status_label': ('Overrides built-in'
+                                                  if origin != SITE else 'Site'),
+                                 'details': ''})
+
+        forms_dir = cls.get_site_forms_dir()
+        if forms_dir and os.path.isdir(forms_dir):
+            for fn in sorted(f for f in os.listdir(forms_dir) if f.endswith('.json')):
+                path = os.path.join(forms_dir, fn)
+                overrides = os.path.exists(os.path.join(cls.get_forms_dir(), fn))
+                row = {'kind': 'form', 'section': 'forms', 'name': fn,
+                       'value': path, 'status': 'ok',
+                       'status_label': 'Overrides built-in' if overrides else 'Site',
+                       'details': ''}
+                error = None
+                if fn[:-5] not in cls.get_jobs():
+                    error = f"Site form {fn}: no job with id {fn[:-5]}"
+                try:
+                    _load_json(path)
+                except Exception as e:
+                    error = str(e)
+                if error:
+                    row.update(status='error', status_label='Error', details=error)
+                rows.append(row)
+
+        for var in cls.get_unresolved_variables():
+            rows.append({'kind': 'variable', 'section': 'variables', 'name': var,
+                         'value': '', 'status': 'warning',
+                         'status_label': 'Unresolved',
+                         'details': 'Not defined, left as written in the site config.'})
+        return rows
+
+    @classmethod
     def check_layers(cls):
         """ Print the config layers, the site entries (additions or
         overrides of built-in ones), the site forms and the unresolved
-        variables of the site file. Return the list of errors (site forms
-        that do not parse or have no job). """
-        errors = []
+        variables of the site file (see get_layer_rows). Return the list
+        of errors (site forms that do not parse or have no job). """
+        rows = cls.get_layer_rows()
+        by_kind = {}
+        for row in rows:
+            by_kind.setdefault(row['kind'], []).append(row)
+
         print(f"\n>>> {Color.warn('CONFIG LAYERS')}\n")
-        for layer in cls.get_layers():
-            if layer['file']:
-                value = Color.bold(layer['file'])
-            elif layer.get('inline'):
-                value = Color.red('inline JSON in EMWRAP_CONFIG (deprecated, '
-                                  'use the path of a site file)')
+        for row in by_kind.get('layer', []):
+            value = row['value']
+            if row['status'] != 'ok':
+                value = Color.red(f"{value} ({row['status_label']}) {row['details']}")
             else:
-                value = Color.red('EMWRAP_CONFIG is not set')
-            print(f"{Color.cyan(layer['layer'].upper()):<20} {value}")
+                value = Color.bold(value)
+            print(f"{Color.cyan(row['name'].upper()):<20} {value}")
 
-        site_entries = [(section, name, origin)
-                        for section, names in sorted(cls._origins.items())
-                        for name, origin in names.items() if origin != BUILTIN]
-        if site_entries:
+        if entries := by_kind.get('entry'):
             print(f"\n{Color.cyan('SITE ENTRIES')}")
-            for section, name, origin in site_entries:
-                note = 'overrides built-in' if origin != SITE else 'site'
-                print(f"  {section:<10} {name:<35} {note}")
+            for row in entries:
+                print(f"  {row['section']:<10} {row['name']:<35} "
+                      f"{row['status_label'].lower()}")
 
-        if forms_dir := cls.get_site_forms_dir():
-            if os.path.isdir(forms_dir):
-                forms = sorted(f for f in os.listdir(forms_dir) if f.endswith('.json'))
-                if forms:
-                    print(f"\n{Color.cyan('SITE FORMS')}")
-                for fn in forms:
-                    jobtype = fn[:-5]
-                    note = ('overrides built-in'
-                            if os.path.exists(os.path.join(cls.get_forms_dir(), fn))
-                            else 'site')
-                    error = None
-                    if jobtype not in cls.get_jobs():
-                        error = f"Site form {fn}: no job with id {jobtype}"
-                    try:
-                        _load_json(os.path.join(forms_dir, fn))
-                    except Exception as e:
-                        error = str(e)
-                    if error:
-                        errors.append(error)
-                        note = Color.red(error)
-                    print(f"  {fn:<46} {note}")
+        if forms := by_kind.get('form'):
+            print(f"\n{Color.cyan('SITE FORMS')}")
+            for row in forms:
+                note = (Color.red(row['details']) if row['status'] == 'error'
+                        else row['status_label'].lower())
+                print(f"  {row['name']:<46} {note}")
 
-        if unresolved := cls.get_unresolved_variables():
+        if variables := by_kind.get('variable'):
             print(f"\n{Color.red('UNRESOLVED VARIABLES')} (left as written): "
-                  f"{', '.join(unresolved)}")
+                  f"{', '.join(r['name'] for r in variables)}")
 
-        return errors
+        return [r['details'] for r in rows if r['status'] == 'error']
 
     @classmethod
     def _check_launcher(cls, item):
