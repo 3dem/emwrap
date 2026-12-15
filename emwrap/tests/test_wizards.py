@@ -203,6 +203,10 @@ class TestWizards(unittest.TestCase):
         # ... and a lowpass removes them
         self.assertAlmostEqual(compute_mask(binnedNoisy, 0.5, lowpass=30, extend=6).mean(),
                                clean, delta=0.1 * clean)
+        # ... also one finer than the downscaled map (Nyquist 6 A), which can
+        # not be applied to it: the block mean is used, not the maximum
+        self.assertAlmostEqual(compute_mask(binnedNoisy, 0.5, lowpass=4, extend=6).mean(),
+                               clean, delta=0.1 * clean)
 
         prefix = 'relion_mask_create.volume.'
         params = {'relion_mask_create.denovo': False,

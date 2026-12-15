@@ -27,7 +27,9 @@ The block mean averages the noise out, so a threshold that looks clean on
 the downscaled map can select thousands of isolated voxels of the full-size
 one, each of which relion_mask_create extends into a ball. To show them, the
 threshold without a lowpass is applied to the maximum of each block
-(BinnedMap.peak): a block is in the mask if any of its voxels is.
+(BinnedMap.peak): a block is in the mask if any of its voxels is. With a
+lowpass Relion thresholds the filtered map, where those voxels are gone, so
+the block mean is used (filtered, if the lowpass is not finer than it).
 """
 
 import base64
@@ -149,10 +151,12 @@ def compute_mask(binned, threshold, lowpass=None, extend=0, soft_edge=0,
     data = binned.peak
     pixelSize = angpix if angpix and angpix > 0 else binned.angpix
     if lowpass and lowpass > 0 and pixelSize:
-        filtered = _lowpass(binned.data, pixelSize * f, lowpass)
-        # (not filtered: the lowpass is finer than the downscaled map)
-        if filtered is not binned.data:
-            data = filtered
+        # With a lowpass Relion thresholds the filtered map, which has lost
+        # the isolated voxels: the block mean, filtered. A lowpass finer
+        # than the downscaled map can not be applied to it (_lowpass returns
+        # the data as it is): the block mean alone is then the closest, it
+        # is a lowpass at the resolution of the downscaled map
+        data = _lowpass(binned.data, pixelSize * f, lowpass)
 
     # Pad, so the FFT convolutions do not wrap around the box
     ext = (extend or 0) / f
