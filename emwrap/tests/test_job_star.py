@@ -87,7 +87,7 @@ class TestJobStarBackup(unittest.TestCase):
         self.backup = os.path.join(self.jobDir, JOB_STAR_BACKUP)
         RelionStar.write_jobstar(JOB_TYPE, EMWRAP_VALUES, self.jobStar, isTomo=1)
 
-        patcher = unittest.mock.patch.object(native, 'wait_project_lock_free')
+        patcher = unittest.mock.patch.object(native.ProjectLock, 'waitFree')
         patcher.start()
         self.addCleanup(patcher.stop)
 
