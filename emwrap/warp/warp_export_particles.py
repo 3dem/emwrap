@@ -211,13 +211,11 @@ class WarpExportParticles(WarpBasePipeline):
             self._joinRefinedTiltSeries(runs)
 
         for run, batch in zip(runs, batches):
-            self._exportRun(run, batch, tomoTable)
+            self._exportRun(run, batch)
 
-    def _exportRun(self, run, batch, tomoTable):
+    def _exportRun(self, run, batch):
         """ Run ts_export_particles on the coordinates of a run, in its
         folder. """
-        firstRow = next(row for row in tomoTable
-                        if self._inRun(run, self._normalizeTomoName(row.rlnTomoName)))
         subargs = self.get_subargs("ts_export_particles")
         outStar = "particles.star"
         args = Args({
@@ -227,7 +225,7 @@ class WarpExportParticles(WarpBasePipeline):
         args.update(subargs)
         args.update({
             "--input_star": "all_coordinates.star",
-            "--coords_angpix": RelionStar.getTomoPixelSize(firstRow),
+            "--coords_angpix": self._coordsPixelSize(run),
             "--output_star": outStar,
             "--output_processing": "Particles",
             f"--{self._args['ts_export_type']}": ""  # 2d or 3d
@@ -389,6 +387,16 @@ class WarpExportParticles(WarpBasePipeline):
     @staticmethod
     def _inRun(run, tomoKey):
         return run.tomoNames is None or tomoKey in run.tomoNames
+
+    def _coordsPixelSize(self, run):
+        """ Pixel size (A) of the coordinates given to Warp for a run
+        (--coords_angpix): the one of its first input tomogram. Warp takes
+        one value for all the particles of a run, so the coordinates in
+        tomograms with another pixel size are converted to this one (see
+        _buildAllCoordinates). """
+        firstRow = next(row for key, row in self._tomoLookup.items()
+                        if self._inRun(run, key))
+        return RelionStar.getTomoPixelSize(firstRow)
 
     def _readSpeciesParticlesTable(self, particlesStar):
         """ Particles of the M species in the input tomograms, as a table
@@ -632,6 +640,10 @@ class WarpExportParticles(WarpBasePipeline):
         outTM = self._runPath(run, self.TM)
         copiedTomostars = set()
         currentTomo = None
+        # Warp reads the coordinates of the run at one pixel size
+        coordsPs = None
+        scale = 1
+        otherPs = set()
 
         with StarFile(outStarFile, 'w') as sfOut:
             newTable = None
@@ -649,9 +661,21 @@ class WarpExportParticles(WarpBasePipeline):
                         if not os.path.exists(dst):
                             shutil.copy(tomostar, dst)
                         copiedTomostars.add(tomostar)
+                    tomoPs = RelionStar.getTomoPixelSize(tomoRow)
+                    if coordsPs is None:
+                        coordsPs = self._coordsPixelSize(run)
+                    scale = tomoPs / coordsPs
+                    if abs(scale - 1) > 1e-6:
+                        otherPs.add(round(tomoPs, 4))
+                    else:
+                        scale = 1
 
                 self._exportedParticleLookup[(tomoKey, particleId)] = row._asdict()
                 warpRow = self._particleToWarpRow(row, tomoRow)
+                if scale != 1:
+                    # From the pixels of its tomogram to the ones Warp reads
+                    for col in WARP_COORD_COLUMNS:
+                        warpRow[col] *= scale
                 if newTable is None:
                     newTable = Table(list(warpRow.keys()))
                     sfOut.writeTimeStamp()
@@ -665,6 +689,11 @@ class WarpExportParticles(WarpBasePipeline):
                 os.rmdir(self._runPath(run))
         else:
             self.log(f"Written star file: {Color.bold(outStarFile)}")
+            if otherPs:
+                self.log(f"{self._runLabel(run)}tomograms with other pixel "
+                         f"sizes ({', '.join(map(str, sorted(otherPs)))} A/px): "
+                         f"the coordinates of their particles were converted "
+                         f"to the {round(coordsPs, 4)} A/px given to Warp")
         return totalPts, totalTomograms
 
     def _collectExportedTomoNames(self, particlesTable, tomoTable):

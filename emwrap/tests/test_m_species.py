@@ -13,6 +13,8 @@ import os
 import tempfile
 import unittest
 
+from emtools.metadata import StarFile
+
 from emwrap.warp import m_species
 
 
@@ -301,6 +303,99 @@ _rlnOpticsGroup #3
 _rlnImageName #4
 {particles}
 '''
+
+
+class TestExportCoordinates(unittest.TestCase):
+    """ Warp takes one pixel size for the coordinates of a run
+    (--coords_angpix): the particles of tomograms with another pixel size
+    are converted to it. """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def _job(self, binnings):
+        """ Job with the tomograms ts1, ts2... of 100 px a side at the
+        given binnings of tilt series at 2 A/px. """
+        from collections import namedtuple
+        from emwrap.warp.warp_export_particles import (WarpExportParticles,
+                                                       ExportRun)
+        Tomo = namedtuple('Tomo', [
+            'rlnTomoName', 'wrpTomostar', 'rlnTomoTiltSeriesPixelSize',
+            'rlnTomoTomogramBinning', 'rlnTomoSizeX', 'rlnTomoSizeY',
+            'rlnTomoSizeZ'])
+        root = self.tmp.name
+        os.makedirs(os.path.join(root, 'warp_tomostar'))
+        tomograms = []
+        for i, binning in enumerate(binnings, start=1):
+            tomostar = os.path.join(root, 'warp_tomostar', f'ts{i}.tomostar')
+            open(tomostar, 'w').close()
+            # (rlnTomoSize is in pixels of the tilt series)
+            tomograms.append(Tomo(f'ts{i}', tomostar, 2.0, binning,
+                                  *[100 * binning] * 3))
+        job = WarpExportParticles.__new__(WarpExportParticles)
+        job.path = os.path.join(root, 'job')
+        job.join = lambda *p: os.path.join(job.path, *p)
+        job.project = type('P', (), {'join': staticmethod(lambda p: p)})
+        job._exportedParticleLookup = {}
+        job._tomoLookup = job._buildTomoLookup(tomograms)
+        self.logs = []
+        job.log = lambda m: self.logs.append(str(m))
+        return job, tomograms, ExportRun('', '', root, None)
+
+    def _coordinates(self, job, run, particles):
+        """ Coordinates written for Warp, by tomogram, for the particles
+        (tomogram row, particle row). """
+        ids = {}
+        exported = []
+        for tomo, row in particles:
+            ids[tomo.rlnTomoName] = ids.get(tomo.rlnTomoName, 0) + 1
+            exported.append((tomo.rlnTomoName, tomo, row, ids[tomo.rlnTomoName]))
+        job._buildAllCoordinates(exported, run)
+        table = StarFile.getTableFromFile(
+            'particles', job.join('all_coordinates.star'))
+        return [(r.rlnTomoName, float(r.rlnCoordinateX),
+                 float(r.rlnCoordinateY), float(r.rlnCoordinateZ))
+                for r in table]
+
+    def test_same_pixel_size(self):
+        """ The coordinates are written as they were. """
+        from collections import namedtuple
+        Pixel = namedtuple('Pixel', ['rlnTomoName', 'rlnCoordinateX',
+                                     'rlnCoordinateY', 'rlnCoordinateZ'])
+        job, (ts1, ts2), run = self._job([5.0, 5.0])
+        self.assertEqual(job._coordsPixelSize(run), 10.0)
+        coords = self._coordinates(job, run, [
+            (ts1, Pixel('ts1', 10.25, 20.5, 30.0)),
+            (ts2, Pixel('ts2', 40.0, 50.0, 60.125))])
+        self.assertEqual(coords, [('ts1.tomostar', 10.25, 20.5, 30.0),
+                                  ('ts2.tomostar', 40.0, 50.0, 60.125)])
+        self.assertFalse(any('other pixel sizes' in m for m in self.logs))
+
+    def test_other_pixel_size(self):
+        """ Tomograms at 10 and 5 A/px: Warp is given 10 A/px (the first
+        tomogram), so the same position in the second one is half the
+        pixels, from coordinates in pixels and in Angstroms from the centre.
+        """
+        from collections import namedtuple
+        Pixel = namedtuple('Pixel', ['rlnTomoName', 'rlnCoordinateX',
+                                     'rlnCoordinateY', 'rlnCoordinateZ'])
+        Centered = namedtuple('Centered', [
+            'rlnTomoName', 'rlnCenteredCoordinateXAngst',
+            'rlnCenteredCoordinateYAngst', 'rlnCenteredCoordinateZAngst'])
+        job, (ts1, ts2), run = self._job([5.0, 2.5])
+        self.assertEqual(job._coordsPixelSize(run), 10.0)
+        coords = self._coordinates(job, run, [
+            (ts1, Pixel('ts1', 10.0, 20.0, 30.0)),
+            (ts2, Pixel('ts2', 40.0, 50.0, 60.0)),
+            # The centre of the tomogram (100 px of 5 A) plus 100 A in x
+            (ts2, Centered('ts2', 100.0, 0.0, 0.0))])
+        self.assertEqual(coords, [('ts1.tomostar', 10.0, 20.0, 30.0),
+                                  ('ts2.tomostar', 20.0, 25.0, 30.0),
+                                  ('ts2.tomostar', 35.0, 25.0, 25.0)])
+        self.assertTrue(any('other pixel sizes (5.0 A/px)' in m
+                            and '10.0 A/px given to Warp' in m
+                            for m in self.logs))
 
 
 class TestMergeParticlesStars(unittest.TestCase):
