@@ -1789,6 +1789,8 @@ class ProjectManager(FolderManager):
         return job_params
 
     def _createJob(self, jobType, params, update=True):
+        # A new job never gets a job type that was merged into another one
+        jobType = ProcessingConfig.get_job_type(jobType)
         jobConf = ProcessingConfig.get_job_conf(jobType)
 
         if jobConf is None:
