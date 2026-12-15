@@ -9,83 +9,8 @@ export SCRIPTS=$ROOT/scripts
 # Load the required Python environment, either a conda or virtualenv
 . ${ROOT}/bashrc
 
-
-export EMWRAP_CONFIG=$(cat <<EOF
-{
-    "relion_dispatcher": "$ROOT/emh-tomo --submit",
-    "queues": [
-        {   
-            "name": "None" 
-        },
-        {
-            "name": "cryo",
-            "template": "$SCRIPTS/lsf_template.txt",
-            "submit": "$SCRIPTS/lsf_submit.sh {job_script}",
-            "cancel": "bkill {job_id}",
-            "params": [
-                {
-                    "name": "queue_name",
-                    "default": "cryo",
-                    "condition": "false"
-                },
-                {
-                    "name": "gpu_type",
-                    "label": "GPU type",
-                    "help": "Select the GPU type if you need an specific one for this job.",
-                    "default": "any",
-                    "paramClass": "EnumParam",
-                    "choices": ["any", "V100", "A100"]
-                }                
-            ]
-        },
-        {
-            "name": "cryo_core",
-            "template": "$SCRIPTS/lsf_template.txt",
-            "submit": "$SCRIPTS/lsf_submit.sh {job_script}",
-            "cancel": "bkill {job_id}",
-            "params": [
-                {
-                    "name": "queue_name",
-                    "default": "cryo_core",
-                    "condition": "false"
-                }
-            ]
-        },
-        {
-            "name": "rtx5000",
-            "template": "$SCRIPTS/slurm_rtx5000_template.sh",
-            "submit": "sbatch {job_script}",
-            "cancel": "scancel {job_id}",
-            "params": [
-                {
-                    "name": "queue_name",
-                    "default": "rtx5000",
-                    "condition": "false"
-                }
-            ]
-        }
-    ],
-    "programs": {
-        "EMWRAP": {"launcher": "$ROOT/emh-tomo --launch"},
-        "WARP": {"launcher": "$SCRIPTS/warp_launcher.sh"},
-        "PYTOM": {"launcher": "$SCRIPTS/pytom_launcher.sh"},
-        "PYTME": {"launcher": "$SCRIPTS/pytme_launcher.sh"},
-        "RELION": {"launcher": "$SCRIPTS/relion_launcher.sh"},
-        "MOTIONCOR2": {"launcher": "$SCRIPTS/motioncor2.sh"},
-        "MOTIONCOR3": {"launcher": "$SCRIPTS/motioncor3.sh", "version": 3},
-        "ARETOMO2": {"launcher": "$SCRIPTS/aretomo2.sh"},
-        "ARETOMO3": {"launcher": "$SCRIPTS/aretomo3.sh"},
-        "IMOD": {"launcher": "$SCRIPTS/imod_launcher.sh"},
-        "CTFFIND": {"launcher": "$SCRIPTS/ctffind5.sh", "version": 5},
-        "CRYOLO": {
-            "launcher": "$SCRIPTS/cryolo_launcher.sh",
-            "model": "/path/to/cryolo/gmodel_phosnet_202005_nn_N63_c17.h5",
-            "janni_model": "/path/to/cryolo/gmodel_janni_20190703.h5"
-        },
-        "CRYOCARE": {"launcher": "$SCRIPTS/cryocare_launcher.sh"},
-        "DENOISET": {"launcher": "$SCRIPTS/denoiset_launcher.sh"},
-        "MISSALIGNMENT": {"launcher": "$SCRIPTS/missalignment.sh"}
-    }
-}
-EOF
-)
+# Site configuration of emwrap (queues, programs, settings and site jobs).
+# Its 'forms', 'workflows' and 'scripts' folders are next to it. The file is
+# reloaded when it changes, there is no need to restart EMhub.
+# Check it with: emh-tomo --config check
+export EMWRAP_CONFIG=$ROOT/emwrap_config.json

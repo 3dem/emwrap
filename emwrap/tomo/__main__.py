@@ -27,6 +27,7 @@ import subprocess
 from emtools.utils import Color
 
 from emwrap.base import ProcessingConfig
+from emwrap.base.config import CONFIG_FILE_NAME
 
 
 # Fixed location of the emhub instance used by 'emh-tomo --run'.
@@ -96,7 +97,8 @@ class EMhubTomo:
                 "'check', 'form:JOB_TYPE', 'export:FILE'.")
 
     @classmethod
-    def _copy_missing_templates(cls, templates_dir, target_dir, executable=False):
+    def _copy_missing_templates(cls, templates_dir, target_dir, executable=False,
+                                skip=None):
         """ Copy every '*.template' file found directly under 'templates_dir'
         into 'target_dir', stripping the '.template' suffix. Existing files
         in 'target_dir' are never overwritten (their content is left alone).
@@ -108,9 +110,11 @@ class EMhubTomo:
         be run directly, even on a re-run of 'emh-tomo --update'.
 
         Prints one line per template: copied ones in green, skipped
-        (already existing) ones in red. Returns the list of template file
-        names found.
+        (already existing) ones in red. 'skip' is a dict with the names
+        (without '.template') not to copy and the reason, printed instead.
+        Returns the list of template file names found.
         """
+        skip = skip or {}
         template_files = sorted(
             f for f in os.listdir(templates_dir) if f.endswith('.template'))
 
@@ -119,7 +123,10 @@ class EMhubTomo:
             src_file = os.path.join(templates_dir, template_file)
             dst_file = os.path.join(target_dir, name)
 
-            if os.path.exists(dst_file):
+            if name in skip and not os.path.exists(dst_file):
+                print(f"    {Color.red('SKIPPED')}          {name}: {skip[name]}")
+                continue
+            elif os.path.exists(dst_file):
                 print(f"    {Color.red('EXISTS, skipped')}  {name}")
             else:
                 shutil.copy2(src_file, dst_file)
@@ -158,9 +165,12 @@ class EMhubTomo:
         """ Set up the local configuration files and 'scripts' folder from
         the templates shipped with the code -- existing files are never
         overwritten:
-          - copy 'emwrap.bashrc' into the installation folder
-          - create its 'scripts' folder (if missing) and copy into it
-            any missing script template
+          - copy 'emwrap.bashrc' and the site config 'emwrap_config.json'
+            into the installation folder (not the site config while
+            EMWRAP_CONFIG is an inline JSON, see below)
+          - create its 'forms' and 'workflows' folders (site forms and
+            workflows) and its 'scripts' folder, copying into it any
+            missing script template
 
         Everything goes next to the 'emh-tomo' script, not into the current
         directory: 'emh-tomo' sources 'emwrap.bashrc' from its own folder,
@@ -179,9 +189,32 @@ class EMhubTomo:
             raise Exception(f"Installation folder not found: {home_dir}")
 
         print(f">>> Updating configuration files in: {Color.bold(home_dir)}")
-        config_templates = cls._copy_missing_templates(config_dir, home_dir)
+        # An installation still using the inline JSON (deprecated) in its
+        # emwrap.bashrc would not use the site config template: it is not
+        # copied, so the inline JSON can be exported there instead
+        site_file = os.path.join(home_dir, CONFIG_FILE_NAME)
+        skip = {}
+        if ProcessingConfig.is_inline_config():
+            skip[CONFIG_FILE_NAME] = "EMWRAP_CONFIG is an inline JSON (deprecated)"
+        config_templates = cls._copy_missing_templates(config_dir, home_dir,
+                                                       skip=skip)
         if not config_templates:
             print(Color.red(f"    No config templates found in {config_dir}"))
+        if skip and not os.path.exists(site_file):
+            print(f"\n    To move it to a site config file:\n"
+                  f"      emh-tomo --config export:{site_file}\n"
+                  f"    and replace the EMWRAP_CONFIG JSON in emwrap.bashrc with:\n"
+                  f"      export EMWRAP_CONFIG=$ROOT/{CONFIG_FILE_NAME}\n")
+
+        site_dir = ProcessingConfig.get_site_dir()
+        if site_dir and os.path.realpath(site_dir) != os.path.realpath(home_dir):
+            print(f"    Site config folder (EMWRAP_CONFIG): {Color.bold(site_dir)}, "
+                  f"not the installation folder; its folders are not changed.")
+        for name in ('forms', 'workflows'):
+            folder = os.path.join(home_dir, name)
+            if not os.path.isdir(folder):
+                os.makedirs(folder)
+                print(f"    {Color.green('CREATED')}          {name} folder")
 
         templates_dir = ProcessingConfig.get_scripts_templates_dir()
         if not os.path.isdir(templates_dir):

@@ -657,6 +657,16 @@ class ProcessingConfig:
         return cls.scripts_dir
 
     @classmethod
+    def _display_path(cls, path):
+        """ Shorter path for display: the site scripts folder as
+        ${SITE_SCRIPTS} and the SCRIPTS folder as $SCRIPTS. """
+        for folder, var in [(cls.get_site_scripts_dir(), '${SITE_SCRIPTS}'),
+                            (cls.get_scripts_dir(), '$SCRIPTS')]:
+            if folder and path.startswith(folder.rstrip(os.sep) + os.sep):
+                return var + path[len(folder.rstrip(os.sep)):]
+        return path
+
+    @classmethod
     def get_launcher_info(cls, item):
         raw_launcher = item.get('launcher', '')
         launcher = raw_launcher
@@ -691,11 +701,7 @@ class ProcessingConfig:
         parts = launcher.split()
         program = parts[0]
         arguments = ' '.join(parts[1:])
-        display_program = program
-        scripts_dir = cls.get_scripts_dir()
-
-        if scripts_dir and program.startswith(scripts_dir):
-            display_program = program.replace(scripts_dir, '$SCRIPTS')
+        display_program = cls._display_path(program)
 
         exists = cls._launcher_program_exists(program)
 
@@ -846,8 +852,45 @@ class ProcessingConfig:
             'workflow_files': workflow_files,
             'workflow_rows': workflow_rows,
             'job_rows': job_rows,
-            'program_rows': program_rows
+            'program_rows': program_rows,
+            'queue_rows': cls.get_queue_rows()
         }
+
+    @classmethod
+    def get_queue_rows(cls):
+        """ Check the scripts of each queue (except 'None'): the template
+        file exists and the programs of its submit, cancel and inspect
+        commands exist. Each row: name, origin and a list of 'checks'
+        (key, value, status, status_label). """
+        rows = []
+        for queue in cls.get_queues() or []:
+            name = queue.get('name')
+            if name == 'None':
+                continue
+            checks = []
+            template = queue.get('template', '')
+            if not template:
+                checks.append({'key': 'template', 'value': '', 'status': 'error',
+                               'status_label': 'Missing'})
+            else:
+                ok = os.path.isfile(template)
+                checks.append({'key': 'template', 'value': cls._display_path(template),
+                               'status': 'ok' if ok else 'error',
+                               'status_label': 'OK' if ok else 'Missing file'})
+            for key in ('submit', 'cancel', 'inspect'):
+                command = queue.get(key, '')
+                if not command:
+                    if key != 'inspect':  # inspect is optional
+                        checks.append({'key': key, 'value': '', 'status': 'error',
+                                       'status_label': 'Missing'})
+                    continue
+                info = cls.get_launcher_info({'launcher': command})
+                checks.append({'key': key, 'value': info['display'],
+                               'status': info['status'],
+                               'status_label': info['status_label']})
+            rows.append({'name': name, 'origin': cls.get_origin('queues', name),
+                         'checks': checks})
+        return rows
     
     @classmethod
     def check_config(cls):
@@ -879,6 +922,7 @@ class ProcessingConfig:
 
         cls.check_job_launchers(conf)
         cls.check_programs(conf)
+        cls.check_queues(report['queue_rows'])
 
         if errors:
             sys.stdout.flush()  # The tables above, before the error
@@ -977,6 +1021,18 @@ class ProcessingConfig:
             else:
                 form = SITE
             print(format_str.format(jobName, launcher_line, form))
+
+    @classmethod
+    def check_queues(cls, queue_rows):
+        print(f"\n>>> {Color.warn('QUEUES')}")
+        format_str = u'{:<20}{:<10}{:<70}{}'
+        print('\n' + format_str.format('QUEUE', 'SCRIPT', 'VALUE', 'STATUS'))
+        for row in queue_rows:
+            for i, check in enumerate(row['checks']):
+                color = Color.green if check['status'] == 'ok' else Color.red
+                print(format_str.format(row['name'] if i == 0 else '', check['key'],
+                                        check['value'] or '-',
+                                        color(check['status_label'])))
 
     @classmethod
     def check_programs(cls, conf):
