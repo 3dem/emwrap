@@ -44,12 +44,18 @@ class WarpMtoolsAddSpecies(WarpMtoolsCreate):
 
     New sources ('sources' table) are only added with 'add_sources'; they
     are not in the form: the species uses the sources of the population.
+    Without sources, the tomograms of the Relion particles (needed to read
+    their coordinates) are the ones of the job that exported them or, if it
+    can not be found from the particle images (e.g. particles extracted
+    again in Relion), the ones given in 'particles_tomograms'.
 
     The species of a population must have the same pixel size, so the new
     one is resampled to the pixel size of the others unless one is given.
     """
     name = 'emw-warp-mtools_add_species'
     SOURCES_REQUIRED = False
+    TOMOGRAMS_HINT = ("Give the tomograms of the particles in 'Tomograms "
+                      "(optional)' of the form.")
     RUN_MESSAGE = "Running MTools create_species on an existing population."
 
     INPUT_POPULATION = 'input_population'

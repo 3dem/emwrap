@@ -54,6 +54,15 @@
                             "allowsEmpty": true
                         },
                         {
+                            "name": "particles_tomograms",
+                            "label": "Tomograms (optional):",
+                            "paramClass": "PathParam",
+                            "pointerClass": "Tomograms",
+                            "condition": "species_origin == 0",
+                            "allowsEmpty": true,
+                            "help": "The tomograms.star of the tomograms where the particles are. It is needed to read the coordinates of the particles.\n\nLeave it empty for particles exported by Warp Particles Export (also after refining them in RELION): the tomograms of that job are found from the particle images.\n\nGive it when the job stops because it can not find them, for example for particles extracted again in RELION."
+                        },
+                        {
                             "name": "input_species_population",
                             "label": "Species population:",
                             "paramClass": "PathParam",

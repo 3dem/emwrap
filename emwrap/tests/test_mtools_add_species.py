@@ -175,6 +175,66 @@ class TestMtoolsAddSpecies(unittest.TestCase):
         self.assertEqual(
             self._job(sources=rows, add_sources=True)._get_sources(), rows)
 
+    def _particles(self, *images):
+        table = Table(['rlnTomoName', 'rlnImageName'])
+        for image in images:
+            table.addRowValues('ts1', image)
+        return table
+
+    def _tomogramsStars(self, *images, **args):
+        """ tomograms.star files found for particles with these images, in
+        a project where the given ones exist. """
+        job = self._job(**args)
+        job.workingDir = self.root
+        return job._collectTomogramsStars(self._particles(*images))
+
+    def _touch(self, *paths):
+        for path in paths:
+            os.makedirs(os.path.join(self.root, os.path.dirname(path)),
+                        exist_ok=True)
+            open(os.path.join(self.root, path), 'w').close()
+
+    def test_tomograms_of_exported_particles(self):
+        """ Add Species has no sources: the tomograms of the particles are
+        the ones of the job that exported them. """
+        self._touch('Export/job010/tomograms.star')
+        self.assertEqual(
+            self._tomogramsStars('Export/job010/Particles/ts1/p1.mrcs'),
+            ['Export/job010/tomograms.star'])
+        # Exported from several sources of a population: the particles are
+        # in sources/<name>, whose tomograms.star the export removes. The
+        # one of the job has the tomograms of all the sources
+        self.assertEqual(
+            self._tomogramsStars('Export/job010/sources/A/Particles/ts1/p1.mrcs',
+                                 'Export/job010/sources/B/Particles/ts2/p1.mrcs'),
+            ['Export/job010/tomograms.star'])
+        # ... as an absolute path of the project
+        self.assertEqual(
+            self._tomogramsStars(os.path.join(
+                self.root, 'Export/job010/sources/A/Particles/ts1/p1.mrcs')),
+            ['Export/job010/tomograms.star'])
+
+    def test_tomograms_given(self):
+        """ The tomograms given in the form are read last (they replace
+        the ones found), and are what is asked for when none is found. """
+        self._touch('Export/job010/tomograms.star', 'Rec/job005/tomograms.star')
+        self.assertEqual(
+            self._tomogramsStars('Export/job010/Particles/ts1/p1.mrcs',
+                                 particles_tomograms='Rec/job005/tomograms.star'),
+            ['Export/job010/tomograms.star', 'Rec/job005/tomograms.star'])
+        # Particles extracted again in Relion: no folder of an export
+        self.assertEqual(
+            self._tomogramsStars('Extract/job020/Subtomograms/ts1/1_stack2d.mrcs',
+                                 particles_tomograms='Rec/job005/tomograms.star'),
+            ['Rec/job005/tomograms.star'])
+        with self.assertRaises(Exception) as ctx:
+            self._tomogramsStars('Extract/job020/Subtomograms/ts1/1_stack2d.mrcs')
+        self.assertIn("'Tomograms (optional)'", str(ctx.exception))
+        with self.assertRaises(Exception) as ctx:
+            self._tomogramsStars('Export/job010/Particles/ts1/p1.mrcs',
+                                 particles_tomograms='Rec/job999/tomograms.star')
+        self.assertIn('Rec/job999/tomograms.star', str(ctx.exception))
+
     def test_job_configured(self):
         """ The job, its launcher and its form are registered. """
         conf = ProcessingConfig.get_job_conf(WarpMtoolsAddSpecies.name)
@@ -193,7 +253,8 @@ class TestMtoolsAddSpecies(unittest.TestCase):
         for name in ('input_population', 'species_origin',
                      'input_species_population', 'input_species',
                      'change_species', 'create_species.angpix_resample',
-                     'create_species.particles_relion'):
+                     'create_species.particles_relion',
+                     WarpMtoolsAddSpecies.PARTICLES_TOMOGRAMS):
             self.assertIn(name, params)
         # ... and the create form does not have them
         form = ProcessingConfig.get_job_form(WarpMtoolsCreate.name)

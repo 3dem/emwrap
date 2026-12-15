@@ -21,6 +21,7 @@ from emtools.jobs import Batch, Args
 from emtools.metadata import StarFile, Table, RelionStar, WarpPopulation
 
 from .warp import WarpBasePipeline
+from .warp_export_particles import SOURCES as EXPORT_SOURCES
 from . import m_species
 
 
@@ -43,6 +44,12 @@ class WarpMtoolsCreate(WarpBasePipeline):
     )
     # A new population needs at least one source
     SOURCES_REQUIRED = True
+    # Optional parameter (of the jobs that have it in their form) with the
+    # tomograms.star of the particles, for the ones that can not be found
+    # from the sources or from the particle images
+    PARTICLES_TOMOGRAMS = 'particles_tomograms'
+    # What to do when no tomograms.star of the particles is found
+    TOMOGRAMS_HINT = "Check WARP source folders or particle image paths."
     RUN_MESSAGE = ("Running MTools create_population, create_source, "
                    "create_species.")
 
@@ -98,14 +105,22 @@ class WarpMtoolsCreate(WarpBasePipeline):
         return candidates[0]
 
     @staticmethod
-    def _tomogramsStarFromParticlePath(particle_path):
-        """Infer a project-relative tomograms.star from a particle image path."""
+    def _tomogramsStarsFromParticlePath(particle_path):
+        """ Project-relative tomograms.star files where the tomogram of a
+        particle image exported by Warp Particles Export may be: the one
+        next to its Particles folder and, if the job exported several
+        sources of a population (<job>/sources/<name>/Particles), the one
+        of the job, which has the tomograms of all of them. """
         parts = str(particle_path).replace('\\', '/').split('/')
-        if 'Particles' in parts:
-            idx = parts.index('Particles')
-            if idx >= 1:
-                return '/'.join(parts[:idx]) + '/tomograms.star'
-        return None
+        if 'Particles' not in parts:
+            return []
+        idx = parts.index('Particles')
+        if idx < 1:
+            return []
+        stars = ['/'.join(parts[:idx]) + '/tomograms.star']
+        if idx >= 3 and parts[idx - 2] == EXPORT_SOURCES:
+            stars.append('/'.join(parts[:idx - 2]) + '/tomograms.star')
+        return stars
 
     @staticmethod
     def _warpTomoName(tomo_row):
@@ -146,7 +161,10 @@ class WarpMtoolsCreate(WarpBasePipeline):
             lookup[row.rlnTomoName] = row
 
     def _collectTomogramsStars(self, particles_table):
-        """Collect tomograms.star files used to match particle rlnTomoName."""
+        """ tomograms.star files used to match particle rlnTomoName, in
+        the order to read them: the ones of the sources and of the jobs
+        that exported the particles and, last (its tomograms replace the
+        others), the one given in PARTICLES_TOMOGRAMS. """
         tomograms_stars = set()
 
         for source in self._get_sources(required=False):
@@ -156,26 +174,39 @@ class WarpMtoolsCreate(WarpBasePipeline):
 
         image_col = 'rlnImageName' if particles_table.hasColumn('rlnImageName') else None
         if image_col:
+            checked = set()
             for row in particles_table:
                 image_path = getattr(row, image_col, '')
                 if not image_path:
                     continue
-                star = self._tomogramsStarFromParticlePath(
-                    self.toProjectPath(image_path))
-                if star and self.projectExists(star):
-                    tomograms_stars.add(star)
+                for star in self._tomogramsStarsFromParticlePath(
+                        self.toProjectPath(image_path)):
+                    if star not in checked:
+                        checked.add(star)
+                        if self.projectExists(star):
+                            tomograms_stars.add(star)
+
+        tomograms_stars = sorted(tomograms_stars)
+        given = str(self._args.get(self.PARTICLES_TOMOGRAMS, '') or '').strip()
+        if given:
+            if not self.projectExists(given):
+                raise Exception(
+                    f"Tomograms of the particles not found: {given}")
+            given = self.toProjectPath(given)
+            tomograms_stars = [s for s in tomograms_stars if s != given]
+            tomograms_stars.append(given)
 
         if not tomograms_stars:
             raise Exception(
                 "Could not find tomograms.star metadata to convert particle "
-                "coordinates. Check WARP source folders or particle image paths."
+                f"coordinates. {self.TOMOGRAMS_HINT}"
             )
         return tomograms_stars
 
     def _collectTomoLookup(self, particles_table):
         """Build tomogram metadata lookup keyed by rlnTomoName."""
         lookup = {}
-        for star in sorted(self._collectTomogramsStars(particles_table)):
+        for star in self._collectTomogramsStars(particles_table):
             self._mergeTomoLookup(lookup, star)
 
         missing = sorted({
