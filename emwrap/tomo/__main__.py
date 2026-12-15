@@ -48,12 +48,28 @@ class EMhubTomo:
     @classmethod
     def _run_config(cls, action):
         """ Run one of the config actions:
-            'list'          -> print the current configuration
+            'list'          -> print the current (merged) configuration
+            'list:builtin'  -> print the built-in layer
+            'list:site'     -> print the site layer (variables expanded)
             'check'         -> validate the current configuration
             'form:JOB_TYPE' -> print the form for the given job type
+            'export:FILE'   -> write the inline EMWRAP_CONFIG JSON to FILE
         """
         if action == 'list':
             ProcessingConfig.print_config()
+
+        elif action in ('list:builtin', 'list:site'):
+            layer = (ProcessingConfig.get_builtin_config() if action == 'list:builtin'
+                     else ProcessingConfig.get_site_config())
+            print(json.dumps(layer, indent=4))
+
+        elif action.startswith('export:'):
+            path = action.split(':', 1)[1]
+            if not path:
+                raise Exception("Missing FILE in '--config export:FILE'.")
+            path = ProcessingConfig.export_inline_config(path)
+            print(f"Site config written to: {Color.bold(path)}")
+            print(f"Use it with: export EMWRAP_CONFIG={path}")
 
         elif action == 'check':
             ProcessingConfig.check_config()
@@ -76,7 +92,8 @@ class EMhubTomo:
         else:
             raise Exception(
                 f"Invalid --config value: '{action}'. "
-                "Expected one of: 'list', 'check', 'form:JOB_TYPE'.")
+                "Expected one of: 'list', 'list:builtin', 'list:site', "
+                "'check', 'form:JOB_TYPE', 'export:FILE'.")
 
     @classmethod
     def _copy_missing_templates(cls, templates_dir, target_dir, executable=False):
@@ -414,10 +431,13 @@ class EMhubTomo:
         g = p.add_mutually_exclusive_group()
         g.add_argument('--config', '-c', metavar='ACTION',
                        help="Manage the emwrap configuration. ACTION is one of: "
-                            "'list' (print the current configuration), "
-                            "'check' (validate the current configuration), or "
+                            "'list' (print the current configuration, the "
+                            "built-in layer merged with the site one), "
+                            "'list:builtin' or 'list:site' (print one layer), "
+                            "'check' (validate the current configuration), "
                             "'form:JOB_TYPE' (print the form for the given job "
-                            "type).")
+                            "type), or 'export:FILE' (write the inline JSON of "
+                            "EMWRAP_CONFIG to a site config file).")
         g.add_argument('--update', '-u', action='store_true',
                        help="Pull the latest changes (git pull --prune) for "
                             "the emtools/emhub/emwrap source checkouts, "
