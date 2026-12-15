@@ -482,7 +482,7 @@ class WarpExportParticles(WarpBasePipeline):
         if not tomogramsStar:
             raise Exception(
                 "Missing required parameter 'input_tomograms'. "
-                "Provide tomograms.star from a Warp CTF/reconstruction (emw-warp-ctfrec) job."
+                "Provide tomograms.star from a Warp Reconstruction (emw-warp-reconstruct) job."
             )
         self._inputTomogramsStar = tomogramsStar
 

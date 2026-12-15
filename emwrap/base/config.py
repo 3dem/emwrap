@@ -130,14 +130,9 @@ class ProcessingConfig:
             "label": "MissAlignment",
             "output": "MissAlignment"
         },
-        "emw-warp-ctfrec": {
-            "launcher": "emwrap.warp.warp_ctfrec",
-            "label": "Warp CTF and Reconstruction",
-            "output": "WarpCtfRec"
-        },
         "emw-warp-reconstruct": {
             "launcher": "emwrap.warp.warp_reconstruct",
-            "label": "Warp Reconstruction only",
+            "label": "Warp Reconstruction",
             "output": "WarpReconstruct"
         },
         "emw-warp-otf": {

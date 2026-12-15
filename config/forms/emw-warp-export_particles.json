@@ -63,7 +63,7 @@
                             "name": "input_tomograms",
                             "label": "Input tomograms:",
                             "pattern": "",
-                            "help": "REQUIRED. tomograms.star from a Warp CTF/reconstruction job (emw-warp-ctfrec). With an M population, only the particles in these tomograms are exported. If the population has several sources, give the tomograms of all of them in one file (join their tomograms.star with a Merge Sets job) to export every source in this job.",
+                            "help": "REQUIRED. tomograms.star from a Warp Reconstruction job (emw-warp-reconstruct). With an M population, only the particles in these tomograms are exported. If the population has several sources, give the tomograms of all of them in one file (join their tomograms.star with a Merge Sets job) to export every source in this job.",
                             "paramClass": "PathParam",
                             "pointerClass": "Tomograms"
                         },
