@@ -28,9 +28,12 @@ def _grid(name, values):
             f'{nodes}</{name}>')
 
 
-def _xml(path, defocus, delta, angle):
+def _xml(path, defocus, delta, angle, movies=('a', 'b')):
+    """ Warp tilt-series file with the tilts 'movies', in that order. """
+    moviePath = '\n'.join(f'../warp_frameseries/{m}.eer' for m in movies)
     with open(path, 'w') as f:
-        f.write('<TiltSeries>' + _grid('GridCTF', defocus)
+        f.write('<TiltSeries>' + f'<MoviePath>{moviePath}</MoviePath>'
+                + _grid('GridCTF', defocus)
                 + _grid('GridCTFDefocusDelta', delta)
                 + _grid('GridCTFDefocusAngle', angle) + '</TiltSeries>')
 
@@ -43,8 +46,8 @@ def _write(path, tableName, columns, rows):
         sf.writeTable(tableName, table)
 
 
-TS_COLUMNS = ['rlnMicrographName', 'rlnTomoYTilt', 'rlnDefocusU',
-              'rlnDefocusV', 'rlnDefocusAngle', 'rlnCtfAstigmatism',
+TS_COLUMNS = ['rlnMicrographMovieName', 'rlnMicrographName', 'rlnTomoYTilt',
+              'rlnDefocusU', 'rlnDefocusV', 'rlnDefocusAngle', 'rlnCtfAstigmatism',
               'rlnTomoDeformationCoefficients']
 
 
@@ -76,10 +79,10 @@ class FakePipeline:
         for row in table:
             tsStar = os.path.join(tsFolder, f'{row.rlnTomoName}.star')
             _write(tsStar, row.rlnTomoName, TS_COLUMNS, [
-                (os.path.join(self.project, 'frames/a.mrc'), '60.0',
-                 '1.0', '2.0', '3.0', '1.0', '[0.5,-0.25]'),
-                (os.path.join(self.project, 'frames/b.mrc'), '-57.0',
-                 '1.0', '2.0', '3.0', '1.0', '[0.1,0.2]')])
+                ('frames/a.eer', os.path.join(self.project, 'frames/a.mrc'),
+                 '60.0', '1.0', '2.0', '3.0', '1.0', '[0.5,-0.25]'),
+                ('frames/b.eer', os.path.join(self.project, 'frames/b.mrc'),
+                 '-57.0', '1.0', '2.0', '3.0', '1.0', '[0.1,0.2]')])
             rows.append((row.rlnTomoName, tsStar, '3', '3', 'spline'))
         _write(outputStar, 'global',
                ['rlnTomoName', rc.TS_STAR_COLUMN] + rc.DEFORMATION_COLUMNS,
@@ -114,29 +117,38 @@ class TestXmlDefocus(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             fn = os.path.join(tmp, 'TS_1.xml')
             _xml(fn, [2.5, 2.6], [0.2, 0.1], [2.0, -11.4])
-            u, v, angle = rc.xml_defocus(fn, 2)
-            # Warp: micrometers, U and V = defocus +- half the astigmatism
-            for value, expected in zip(u + v, [26000, 26500, 24000, 25500]):
+            defocus = rc.xml_defocus(fn)
+            # By the movie of the tilt (no folder, no extension). Warp:
+            # micrometers, U and V = defocus +- half the astigmatism
+            self.assertEqual(sorted(defocus), ['a', 'b'])
+            for value, expected in zip(defocus['a'] + defocus['b'],
+                                       [26000, 24000, 2.0, 26500, 25500, -11.4]):
                 self.assertAlmostEqual(value, expected, places=3)
-            self.assertEqual(angle, [2.0, -11.4])
             # A single value is the one of every tilt
-            _xml(fn, [2.5], [0.2], [2.0])
-            u, v, angle = rc.xml_defocus(fn, 3)
-            self.assertEqual(len(u), 3)
-            self.assertAlmostEqual(v[2], 24000, places=3)
-            # Not one value per tilt, or no CTF grids: nothing to write
-            _xml(fn, [2.5, 2.6], [0.2, 0.1], [2.0, 2.0])
-            self.assertIsNone(rc.xml_defocus(fn, 3))
+            _xml(fn, [2.5], [0.2], [2.0], movies='abc')
+            defocus = rc.xml_defocus(fn)
+            self.assertEqual(len(defocus), 3)
+            self.assertAlmostEqual(defocus['c'][1], 24000, places=3)
+            # Not one value per tilt, no CTF grids or no tilts: nothing to write
+            _xml(fn, [2.5, 2.6], [0.2, 0.1], [2.0, 2.0], movies='abc')
+            self.assertIsNone(rc.xml_defocus(fn))
+            with open(fn, 'w') as f:
+                f.write('<TiltSeries><MoviePath>a.eer\nb.eer</MoviePath></TiltSeries>')
+            self.assertIsNone(rc.xml_defocus(fn))
             with open(fn, 'w') as f:
                 f.write('<TiltSeries></TiltSeries>')
-            self.assertIsNone(rc.xml_defocus(fn, 2))
+            self.assertIsNone(rc.xml_defocus(fn))
+            # Two tilts that can not be told apart
+            _xml(fn, [2.5, 2.6], [0.2, 0.1], [2.0, 2.0], movies='aa')
+            with self.assertRaises(ValueError):
+                rc.xml_defocus(fn)
 
 
 class TestConvertedTable(unittest.TestCase):
     def _table(self):
         table = Table(TS_COLUMNS)
-        table.addRowValues('a.mrc', '60.0', '1.0', '2.0', '3.0', '1.0', '[0.5]')
-        table.addRowValues('b.mrc', '-57.0', '1.0', '2.0', '3.0', '1.0', '[0.1]')
+        table.addRowValues('frames/a.eer', 'a.mrc', '60.0', '1.0', '2.0', '3.0', '1.0', '[0.5]')
+        table.addRowValues('frames/b.eer', 'b.mrc', '-57.0', '1.0', '2.0', '3.0', '1.0', '[0.1]')
         return table
 
     def test_tilt_sign(self):
@@ -147,14 +159,30 @@ class TestConvertedTable(unittest.TestCase):
         self.assertEqual(rows[1].rlnTomoDeformationCoefficients, '[0.1]')
 
     def test_defocus(self):
-        defocus = ([26000.0, 26500.0], [24000.0, 25500.0], [2.0, -11.4])
+        # The tilts of the XML file in another order, and one more (a tilt
+        # not used): each tilt of the table gets the defocus of its movie
+        defocus = {'b': (26500.0, 25500.0, -11.4), 'x': (1.0, 1.0, 0.0),
+                   'a': (26000.0, 24000.0, 2.0)}
         rows = list(rc.fix_converted_table(self._table(), defocus=defocus))
         self.assertEqual([float(r.rlnDefocusU) for r in rows], [26000, 26500])
         self.assertEqual([float(r.rlnDefocusV) for r in rows], [24000, 25500])
         self.assertEqual([float(r.rlnDefocusAngle) for r in rows], [2.0, -11.4])
         self.assertEqual([float(r.rlnCtfAstigmatism) for r in rows], [2000, 1000])
+        # A tilt that is not in the XML file
+        with self.assertRaises(ValueError) as ctx:
+            rc.fix_converted_table(self._table(), defocus={'a': (1.0, 1.0, 0.0)})
+        self.assertIn('Tilt b', str(ctx.exception))
+
+    def test_defocus_by_micrograph(self):
+        """ Without the movie column, the tilt is found by its micrograph;
+        without any of them the defocus can not be given. """
+        table = Table(TS_COLUMNS[1:])
+        table.addRowValues('avg/b.mrc', '-57.0', '1.0', '2.0', '3.0', '1.0', '[0.1]')
+        defocus = {'a': (26000.0, 24000.0, 2.0), 'b': (26500.0, 25500.0, -11.4)}
+        rows = list(rc.fix_converted_table(table, defocus=defocus))
+        self.assertEqual(float(rows[0].rlnDefocusU), 26500)
         with self.assertRaises(ValueError):
-            rc.fix_converted_table(self._table(), defocus=([1.0], [1.0], [0.0]))
+            rc.fix_converted_table(Table(['rlnTomoYTilt']), defocus=defocus)
 
     def test_no_tilt_column(self):
         with self.assertRaises(ValueError):
@@ -221,8 +249,10 @@ class TestRefinedTiltSeries(unittest.TestCase):
         os.makedirs(self.job)
         os.makedirs('Rec/job001/warp_tiltseries')
         self.xmlFolder = 'Rec/job001/warp_tiltseries'
-        _xml(f'{self.xmlFolder}/TS_1.xml', [2.5, 2.6], [0.2, 0.1], [2.0, -11.4])
         _xml(f'{self.xmlFolder}/TS_2.xml', [2.5], [0.2], [2.0])
+        # (the tilts of TS_1 in the opposite order of the converted file)
+        _xml(f'{self.xmlFolder}/TS_1.xml', [2.6, 2.5], [0.1, 0.2], [-11.4, 2.0],
+             movies='ba')
         self.inputStar = 'Rec/job001/tomograms.star'
         _write(self.inputStar, 'global',
                ['rlnTomoName', rc.TS_STAR_COLUMN, 'rlnTomoHand'],
@@ -303,18 +333,36 @@ class TestRefinedTiltSeries(unittest.TestCase):
                 ['TS_1', 'TS_9'])
         self.assertEqual(rc.refined_tilt_series('nothing.star'), {})
 
-    def test_defocus_left(self):
-        """ Without a defocus per tilt in the XML file, the one of the
-        converter (the input) is kept. """
-        _xml(f'{self.xmlFolder}/TS_1.xml', [2.5, 2.6, 2.7], [0.2] * 3, [2.0] * 3)
-        pipeline = FakePipeline(self.project)
+    def _refine(self, names=('TS_1',)):
         rc.write_refined_tilt_series(
-            pipeline, FakeBatch(self.job), self.xmlFolder, self.inputStar,
-            ['TS_1'])
-        rows = list(StarFile.getTableFromFile(
-            'TS_1', f'{self.job}/tilt_series/TS_1.star', guessType=False))
-        self.assertEqual([float(r.rlnDefocusU) for r in rows], [1.0, 1.0])
+            FakePipeline(self.project), FakeBatch(self.job), self.xmlFolder,
+            self.inputStar, list(names))
+        return list(StarFile.getTableFromFile(
+            names[0], f'{self.job}/tilt_series/{names[0]}.star', guessType=False))
+
+    def test_defocus_with_unused_tilts(self):
+        """ The XML file has a tilt that the tilt series does not (not used
+        by Warp): the others get their defocus. """
+        _xml(f'{self.xmlFolder}/TS_1.xml', [2.7, 2.5, 2.6], [0.0, 0.2, 0.1],
+             [0.0, 2.0, -11.4], movies='cab')
+        rows = self._refine()
+        self.assertEqual([float(r.rlnDefocusU) for r in rows], [26000, 26500])
         self.assertEqual([float(r.rlnTomoYTilt) for r in rows], [-60.0, 57.0])
+
+    def test_defocus_not_available(self):
+        """ A tilt series whose defocus can not be taken from the XML file
+        stops the job: it is not left with the defocus of the input. """
+        # No value per tilt
+        _xml(f'{self.xmlFolder}/TS_1.xml', [2.5, 2.6, 2.7], [0.2] * 3, [2.0] * 3)
+        with self.assertRaises(Exception) as ctx:
+            self._refine()
+        self.assertIn('TS_1', str(ctx.exception))
+        # A tilt of the tilt series that is not in the XML file
+        _xml(f'{self.xmlFolder}/TS_1.xml', [2.5, 2.6], [0.2] * 2, [2.0] * 2,
+             movies='ac')
+        with self.assertRaises(Exception) as ctx:
+            self._refine()
+        self.assertIn('Tilt b', str(ctx.exception))
 
 
 if __name__ == '__main__':

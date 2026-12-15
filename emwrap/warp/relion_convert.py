@@ -26,7 +26,8 @@ RELION applies in Extract subtomos and Reconstruct particle.
 
 It is used after Miss-Alignment and after M. M also refines the defocus and
 the astigmatism of every tilt, which the converter does not write: they are
-read here from the XML files (see ``xml_defocus``).
+read here from the XML files (see ``xml_defocus``) and given to every tilt
+by the name of its movie, not by its position in the file.
 
 Not written, because RELION has no model for them: the stage angles of every
 tilt refined by M (GridAngleX/Y/Z: in Warp they rotate the particle in a tilt
@@ -40,7 +41,7 @@ or the one of RELION_WARP_CONVERT in EMWRAP_CONFIG['programs'], see
 
 import os
 
-from emtools.utils import Color
+from emtools.utils import Color, Path
 from emtools.jobs import Args
 from emtools.metadata import StarFile, Table, WarpXml
 
@@ -65,6 +66,25 @@ DEFORMATION_COLUMNS = [
 ]
 # Tilt series written from the XML files of an M source (job folder)
 REFINED_STAR = 'refined_tilt_series.star'
+# Columns of a tilt-series STAR file with the movie of every tilt (the first
+# one found is used), to find the tilt in the XML file (its MoviePath)
+TILT_MOVIE_COLUMNS = ['rlnMicrographMovieName', 'rlnMicrographName']
+
+
+def tilt_key(movie):
+    """ What identifies a tilt in the XML file and in the tilt-series STAR
+    file: the name of its movie, without folder and extension. """
+    return Path.removeBaseExt(str(movie).strip())
+
+
+def _tilt_movies(xml):
+    """ Keys (see tilt_key) of the tilts of a Warp tilt-series XML file, in
+    the order of the file (the one of its grids). """
+    text = xml.get(xml.root, 'MoviePath', default='')
+    if isinstance(text, dict):
+        text = text.get('#text', '')
+    return [tilt_key(line) for line in (text or '').splitlines()
+            if line.strip()]
 
 
 def _tilt_values(xml, name, nTilts):
@@ -80,50 +100,69 @@ def _tilt_values(xml, name, nTilts):
     return [float(v) for v in values] if depth == nTilts else None
 
 
-def xml_defocus(xmlFile, nTilts):
+def xml_defocus(xmlFile):
     """ Defocus of every tilt in a Warp tilt-series XML file, as Warp writes
-    it for RELION: lists (rlnDefocusU, rlnDefocusV, rlnDefocusAngle), in
-    Angstroms and degrees, in the order of the tilts of the XML file.
+    it for RELION: {tilt (see tilt_key): (rlnDefocusU, rlnDefocusV,
+    rlnDefocusAngle)}, in Angstroms and degrees. All the tilts of the file,
+    also the ones not used (UseTilt False).
 
     Warp keeps the defocus (GridCTF) and the astigmatism (GridCTFDefocusDelta)
     in micrometers: U and V are the defocus plus and minus half the
     astigmatism. Returns None if the file does not have a value per tilt.
     """
     xml = WarpXml(xmlFile)
+    tilts = _tilt_movies(xml)
+    if not tilts:
+        return None
+    if len(set(tilts)) != len(tilts):
+        raise ValueError(f"Tilts with the same movie name in {xmlFile}")
     try:
-        defocus = _tilt_values(xml, 'GridCTF', nTilts)
-        delta = _tilt_values(xml, 'GridCTFDefocusDelta', nTilts)
-        angle = _tilt_values(xml, 'GridCTFDefocusAngle', nTilts)
+        defocus = _tilt_values(xml, 'GridCTF', len(tilts))
+        delta = _tilt_values(xml, 'GridCTFDefocusDelta', len(tilts))
+        angle = _tilt_values(xml, 'GridCTFDefocusAngle', len(tilts))
     except KeyError:
         return None
     if defocus is None or delta is None or angle is None:
         return None
-    u = [(d + a / 2) * 1e4 for d, a in zip(defocus, delta)]
-    v = [(d - a / 2) * 1e4 for d, a in zip(defocus, delta)]
-    return u, v, angle
+    return {tilt: ((d + a / 2) * 1e4, (d - a / 2) * 1e4, ang)
+            for tilt, d, a, ang in zip(tilts, defocus, delta, angle)}
 
 
 def fix_converted_table(table, defocus=None, fixPaths=None):
     """ Table of a tilt series written by the converter, as RELION needs it:
     - rlnTomoYTilt with the opposite sign (Warp's tilt angles are inverted).
     - Paths made relative to the project ('fixPaths': function of a row dict).
-    - With 'defocus' (see xml_defocus), the defocus of every tilt.
+    - With 'defocus' (see xml_defocus), the defocus of every tilt: the one
+      of the tilt of the XML file with the same movie, whatever the order
+      of the tilts in both files and the tilts that only the XML file has.
     """
     columns = table.getColumnNames()
     if 'rlnTomoYTilt' not in columns:
         raise ValueError("Tilt-series STAR file without rlnTomoYTilt")
-    if defocus is not None and len(defocus[0]) != len(table):
-        raise ValueError(f"{len(defocus[0])} defocus values for "
-                         f"{len(table)} tilts")
+    movieColumn = None
+    if defocus is not None:
+        movieColumn = next(
+            (c for c in TILT_MOVIE_COLUMNS if c in columns), None)
+        if movieColumn is None:
+            raise ValueError(
+                f"Tilt-series STAR file without the movie of every tilt "
+                f"({TILT_MOVIE_COLUMNS[0]}), needed to give each tilt its "
+                f"defocus")
 
     newTable = Table(columns)
-    for i, row in enumerate(table):
+    for row in table:
         values = row._asdict()
+        if defocus is not None:
+            tilt = tilt_key(values[movieColumn])
+            if tilt not in defocus:
+                raise ValueError(
+                    f"Tilt {tilt} is not in the XML file ({len(defocus)} "
+                    f"tilts): its defocus can not be set")
         if fixPaths is not None:
             values = fixPaths(values)
         values['rlnTomoYTilt'] = -float(values['rlnTomoYTilt'])
         if defocus is not None:
-            u, v, angle = (d[i] for d in defocus)
+            u, v, angle = defocus[tilt]
             values.update(rlnDefocusU=round(u, 2), rlnDefocusV=round(v, 2),
                           rlnDefocusAngle=round(angle, 3))
             if 'rlnCtfAstigmatism' in columns:
@@ -176,7 +215,10 @@ def export_to_relion(pipeline, batch, xmlFolder, inputStar, outputStar,
     folder next to it, with paths relative to the project.
 
     With 'defocus', the defocus of every tilt is also taken from the XML
-    files (tilt series refined by M). Returns the number of tilt series.
+    files (tilt series refined by M), matching the tilts by their movie. A
+    tilt series whose defocus can not be taken stops the job: its output
+    would have the tilt series of M with the CTF of before M. Returns the
+    number of tilt series.
     """
     launcher = launcher or converter_launcher(pipeline)
     args = Args({
@@ -197,7 +239,6 @@ def export_to_relion(pipeline, batch, xmlFolder, inputStar, outputStar,
     # The converter writes absolute paths (it is given absolute arguments)
     pipeline.relativizeStar(outputStar)
 
-    noDefocus = []
     table = StarFile.getTableFromFile('global', outputStar, guessType=False)
     for row in table:
         name = row.rlnTomoName
@@ -207,20 +248,23 @@ def export_to_relion(pipeline, batch, xmlFolder, inputStar, outputStar,
             raise ValueError(f"Empty tilt-series STAR file of {name}: {starFile}")
         tsDefocus = None
         if defocus:
-            tsDefocus = xml_defocus(
-                os.path.join(xmlFolder, f'{name}.xml'), len(tsTable))
+            xmlFile = os.path.join(xmlFolder, f'{name}.xml')
+            tsDefocus = xml_defocus(xmlFile)
             if tsDefocus is None:
-                noDefocus.append(name)
-        newTable = fix_converted_table(tsTable, defocus=tsDefocus,
-                                       fixPaths=pipeline.relativizePaths)
+                raise Exception(
+                    f"The defocus of the tilt series {name} can not be "
+                    f"taken from its XML file (no value per tilt): {xmlFile}")
+        try:
+            newTable = fix_converted_table(tsTable, defocus=tsDefocus,
+                                           fixPaths=pipeline.relativizePaths)
+        except ValueError as e:
+            raise Exception(f"Tilt series {name} ({starFile}): {e}")
         _write_table(name, newTable, starFile)
 
     pipeline.log(f"Tilt series written in the RELION data model: "
-                 f"{Color.green(len(table))}")
-    if noDefocus:
-        pipeline.log(f"WARNING: the defocus of {len(noDefocus)} tilt series "
-                     f"was left as in the input (no value per tilt in the "
-                     f"XML file): {', '.join(noDefocus)}")
+                 f"{Color.green(len(table))}"
+                 + (", with the defocus of every tilt of the XML files"
+                    if defocus else ""))
     return len(table)
 
 
