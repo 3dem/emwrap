@@ -86,6 +86,20 @@ class TestJobAliases(unittest.TestCase):
             self.assertEqual(ProcessingConfig.get_job_launcher(OLD),
                              'emwrap.warp.warp_reconstruct')
 
+    def test_print_form_of_old_type(self):
+        """ 'emh-tomo --config form:JOB_TYPE' prints the form that handles
+        the old type, and still refuses an unknown one. """
+        import contextlib
+        import io
+        import json
+        from emwrap.tomo.__main__ import EMhubTomo
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            EMhubTomo._run_config(f'form:{OLD}')
+        self.assertEqual(json.loads(out.getvalue())['name'], NEW)
+        with self.assertRaises(Exception):
+            EMhubTomo._run_config('form:unknown')
+
     def test_old_ctfrec_params_in_the_form(self):
         """ All that an old job saved is shown by the form of the new type,
         and what it did (estimate the CTF) is the default of the form. """
