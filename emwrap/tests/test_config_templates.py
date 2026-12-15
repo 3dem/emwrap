@@ -1,6 +1,6 @@
 """
 Templates of the site configuration (emwrap/config): the site config
-template references only shipped script templates, and 'emh-tomo --update'
+template references only shipped script templates, and 'emh --update'
 copies them into the installation folder.
 
     python -m unittest emwrap.tests.test_config_templates
@@ -65,7 +65,7 @@ class TestConfigTemplates(unittest.TestCase):
 
     def test_update_config(self):
         with tempfile.TemporaryDirectory() as home:
-            self._update_config(home, {'EMHUB_TOMO_HOME': home})
+            self._update_config(home, {'EMH_HOME': home})
             for name in ['emwrap.bashrc', CONFIG_FILE_NAME, 'forms', 'workflows',
                          'scripts/relion_launcher.sh', 'scripts/lsf_submit.sh']:
                 self.assertTrue(os.path.exists(os.path.join(home, name)), name)
@@ -86,7 +86,7 @@ class TestConfigTemplates(unittest.TestCase):
             # Existing files are not overwritten
             with open(site_file, 'w') as f:
                 f.write('{}')
-            self._update_config(home, {'EMHUB_TOMO_HOME': home})
+            self._update_config(home, {'EMH_HOME': home})
             with open(site_file) as f:
                 self.assertEqual(f.read(), '{}')
 
@@ -94,11 +94,37 @@ class TestConfigTemplates(unittest.TestCase):
         """ With an inline EMWRAP_CONFIG the site template is not copied,
         the export command is printed instead. """
         with tempfile.TemporaryDirectory() as home:
-            out = self._update_config(home, {'EMHUB_TOMO_HOME': home,
+            out = self._update_config(home, {'EMH_HOME': home,
                                              'EMWRAP_CONFIG': '{"programs": {}}'})
             self.assertFalse(os.path.exists(os.path.join(home, CONFIG_FILE_NAME)))
             self.assertIn(f'--config export:{os.path.join(home, CONFIG_FILE_NAME)}', out)
             self.assertTrue(os.path.isdir(os.path.join(home, 'scripts')))
+
+    def test_home_dir_and_emh_link(self):
+        """ EMH_HOME (or EMHUB_TOMO_HOME of older 'emh-tomo' scripts) is the
+        installation folder; --update links 'emh' to an old 'emh-tomo'. """
+        with tempfile.TemporaryDirectory() as home:
+            for var in ('EMH_HOME', 'EMHUB_TOMO_HOME'):
+                env = {var: home}
+                with unittest.mock.patch.dict(os.environ, env):
+                    other = 'EMHUB_TOMO_HOME' if var == 'EMH_HOME' else 'EMH_HOME'
+                    os.environ.pop(other, None)
+                    self.assertEqual(EMhubTomo._get_home_dir(), os.path.abspath(home))
+
+            old = os.path.join(home, 'emh-tomo')
+            with open(old, 'w') as f:
+                f.write('#!/bin/bash\n')
+            self._update_config(home, {'EMH_HOME': home})
+            emh = os.path.join(home, 'emh')
+            self.assertTrue(os.path.islink(emh))
+            self.assertEqual(os.readlink(emh), 'emh-tomo')
+            # Not changed on a second update
+            self._update_config(home, {'EMH_HOME': home})
+            self.assertEqual(os.readlink(emh), 'emh-tomo')
+
+        with tempfile.TemporaryDirectory() as home:
+            self._update_config(home, {'EMH_HOME': home})
+            self.assertFalse(os.path.lexists(os.path.join(home, 'emh')))
 
 
 if __name__ == '__main__':

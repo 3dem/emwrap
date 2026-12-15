@@ -12,5 +12,5 @@ export SCRIPTS=$ROOT/scripts
 # Site configuration of emwrap (queues, programs, settings and site jobs).
 # Its 'forms', 'workflows' and 'scripts' folders are next to it. The file is
 # reloaded when it changes, there is no need to restart EMhub.
-# Check it with: emh-tomo --config check
+# Check it with: emh --config check
 export EMWRAP_CONFIG=$ROOT/emwrap_config.json

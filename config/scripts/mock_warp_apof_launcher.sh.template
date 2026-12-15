@@ -4,9 +4,10 @@
 # Get the directory of the current script
 DIR="$(dirname "$(readlink -f "$0")")"
 
-# Source emwrap.bashrc from the installation folder (EMHUB_TOMO_HOME, exported
-# by emh-tomo), or the parent folder of this script (its 'scripts' folder)
-. "${EMHUB_TOMO_HOME:-${DIR}/..}/emwrap.bashrc"
+# Source emwrap.bashrc from the installation folder (EMH_HOME, exported by
+# emh; EMHUB_TOMO_HOME in older installations), or the parent folder of this
+# script (its 'scripts' folder)
+. "${EMH_HOME:-${EMHUB_TOMO_HOME:-${DIR}/..}}/emwrap.bashrc"
 
 python -m emwrap.tests.mock "$@"
 exit_code=$?

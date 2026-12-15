@@ -1,5 +1,5 @@
 {
-    "relion_dispatcher": "${CONFIG_DIR}/emh-tomo --submit",
+    "relion_dispatcher": "${CONFIG_DIR}/emh --submit",
     "queues": [
         {
             "name": "None"
@@ -53,7 +53,7 @@
         }
     ],
     "programs": {
-        "EMWRAP": {"launcher": "${CONFIG_DIR}/emh-tomo --launch"},
+        "EMWRAP": {"launcher": "${CONFIG_DIR}/emh --launch"},
         "WARP": {"launcher": "${SITE_SCRIPTS}/warp_launcher.sh"},
         "PYTOM": {"launcher": "${SITE_SCRIPTS}/pytom_launcher.sh"},
         "PYTME": {"launcher": "${SITE_SCRIPTS}/pytme_launcher.sh"},

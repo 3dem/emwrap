@@ -74,8 +74,8 @@ class ProcessingConfig:
     The site file is reloaded when it changes (no restart needed), see
     _get_config(). The merge rules are in _merge().
     """
-    # Default prefix for running emwrap job modules (see emh-tomo --launch).
-    DEFAULT_EMWRAP_LAUNCHER = 'emh-tomo --launch'
+    # Default prefix for running emwrap job modules (see emh --launch).
+    DEFAULT_EMWRAP_LAUNCHER = 'emh --launch'
 
     # Site layer: the config loaded from EMWRAP_CONFIG (variables expanded).
     # Tests can patch it with a dict, which is then used as it is.
@@ -520,14 +520,14 @@ class ProcessingConfig:
         """Return the top-level config directory shipped with the code.
         It contains the 'emwrap.bashrc' template, plus the 'forms',
         'workflows' and 'scripts' sub-directories, and is used by
-        'emh-tomo --update' to populate/refresh a local installation.
+        'emh --update' to populate/refresh a local installation.
         """
         return _DEFAULT_CONFIG_DIR
 
     @classmethod
     def get_scripts_templates_dir(cls):
         """Return the directory with the .template scripts shipped with the
-        code (used by 'emh-tomo --update' to populate the local 'scripts'
+        code (used by 'emh --update' to populate the local 'scripts'
         folder). Not to be confused with get_scripts_dir(), which is the
         installed/target scripts directory (from the SCRIPTS env var).
         """
@@ -610,7 +610,7 @@ class ProcessingConfig:
         """Return the launcher prefix for emwrap job modules.
 
         Uses EMWRAP_CONFIG['programs']['EMWRAP']['launcher'] when set,
-        otherwise falls back to DEFAULT_EMWRAP_LAUNCHER ('emh-tomo --launch').
+        otherwise falls back to DEFAULT_EMWRAP_LAUNCHER ('emh --launch').
         """
         return (cls.get_programs().get('EMWRAP', {}).get('launcher', '')
                 or cls.DEFAULT_EMWRAP_LAUNCHER)
@@ -629,7 +629,7 @@ class ProcessingConfig:
 
         If the launcher value starts with 'emwrap.' it is treated as a Python
         module path and prefixed with the EMWRAP program launcher from config
-        (by default 'emh-tomo --launch').
+        (by default 'emh --launch').
         """
         if not launcher or not launcher.startswith('emwrap.'):
             return launcher
