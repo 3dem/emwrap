@@ -1,7 +1,7 @@
 {
     "name": "emw-warp-reconstruct",
     "label": "Warp Reconstruction only",
-    "help": "Reconstructs again tomograms that Warp already reconstructed, without estimating the CTF again.\n\n*When to use it*:\n- *Tomograms after M*: give an M population. The tomograms are made from the tilt series as M refined them (alignment, image warp and CTF), for example to pick particles again in better tomograms.\n- *Another pixel size*: leave the population empty and give the voxel size.\n\n*What you give*: the tomograms to redo (tomograms.star of Warp CTF and Reconstruction, or a subset of it).\n\n*What you get*: a tomograms.star like that of Warp CTF and Reconstruction. The input tomograms are not modified.\n\n*Keep in mind*:\n- With a population, only the tilt series that are in it are reconstructed (M keeps those with particles); the job log lists the others. A population with several sources needs one job per source.\n- With a population, tomograms.star describes the tilt series as M refined them (image warp and defocus of every tilt), so the jobs after this one use the refinement of M. The stage angles and the magnification correction of M have no place in the RELION description and are left out. This step uses relion-warp-convert (Miss-Alignment environment).\n- To export particles picked in these tomograms, use Warp Particles Export with the tomograms of this job as input tomograms (Particles from: Coordinates): the particles are then extracted from the tilt series refined by M, which this job keeps.\n\n*REFERENCES*:\n[[https://warpem.github.io/warp/reference/warptools/api/tilt_series/?h=ts_reconstruct#ts_reconstruct][ts_reconstruct]]",
+    "help": "Reconstructs again tomograms that Warp already reconstructed, without estimating the CTF again.\n\n*When to use it*:\n- *Tomograms after M*: give an M population. The tomograms are made from the tilt series as M refined them (alignment, image warp and CTF), for example to pick particles again in better tomograms.\n- *Another pixel size*: leave the population empty and give the voxel size.\n\n*What you give*: the tomograms to redo (tomograms.star of Warp CTF and Reconstruction, or a subset of it).\n\n*What you get*: a tomograms.star like that of Warp CTF and Reconstruction. The input tomograms are not modified.\n\n*Keep in mind*:\n- With a population, only the tilt series that are in it are reconstructed (M keeps those with particles); the job log lists the others. A population with several sources needs one job per source.\n- With a population, tomograms.star describes the tilt series as M refined them (image warp and defocus of every tilt), so the jobs after this one use the refinement of M. The stage angles and the magnification correction of M have no place in the RELION description and are left out. This step needs relion-warp-convert: the program RELION_WARP_CONVERT of the configuration or, if it is not defined there, the launcher of Miss-Alignment.\n- To export particles picked in these tomograms, use Warp Particles Export with the tomograms of this job as input tomograms (Particles from: Coordinates): the particles are then extracted from the tilt series refined by M, which this job keeps.\n\n*REFERENCES*:\n[[https://warpem.github.io/warp/reference/warptools/api/tilt_series/?h=ts_reconstruct#ts_reconstruct][ts_reconstruct]]",
     "sections": [
         {
             "label": "Input",
@@ -75,6 +75,12 @@
                             "label": "WARP",
                             "paramClass": "StringParam",
                             "help": "Launcher to use for Warp"
+                        },
+                        {
+                            "name": "launcher_relion_warp_convert",
+                            "label": "RELION-WARP-CONVERT",
+                            "paramClass": "StringParam",
+                            "help": "Launcher to use for relion-warp-convert (only used with an M population). Leave empty to use EMWRAP_CONFIG default (RELION_WARP_CONVERT or, if it is not defined there, the launcher of Miss-Alignment)."
                         }
                     ]
                 }

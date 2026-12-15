@@ -90,6 +90,14 @@ class MissAlignment(WarpBasePipeline):
         """Use the launcher that activates the Miss-Alignment environment."""
         return self.get_launcher_arg('launcher_missalignment', self.PROGRAM)
 
+    def _get_converter_launcher(self):
+        """Launcher of relion-warp-convert: the one given in the form or the
+        one of its own program (RELION_WARP_CONVERT). If it is not configured,
+        the launcher of Miss-Alignment (the converter is then expected in its
+        environment)."""
+        return relion_convert.converter_launcher(
+            self, fallback=self._get_launcher())
+
     def _get_args(self, prefix, new_prefix='--'):
         """Return arguments below *prefix* using a new command-line prefix."""
         return self._args.subset(prefix, new_prefix, filters=['remove_empty'])
@@ -227,7 +235,7 @@ class MissAlignment(WarpBasePipeline):
             'relion_warp_convert_import',
             batch,
             args,
-            launcher=self._get_launcher(),
+            launcher=self._get_converter_launcher(),
         )
 
         if not glob(os.path.join(output_directory, '*.xml')):
@@ -1247,7 +1255,7 @@ class MissAlignment(WarpBasePipeline):
         output_star = batch.join(self.OUTPUT_STAR)
         relion_convert.export_to_relion(
             self, batch, run_directory, self.inputTs, output_star,
-            launcher=self._get_launcher())
+            launcher=self._get_converter_launcher())
         return output_star
 
     # ------------------------------------------------------------------

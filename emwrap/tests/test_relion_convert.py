@@ -14,6 +14,7 @@
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 from emtools.metadata import StarFile, Table
 
@@ -45,6 +46,11 @@ def _write(path, tableName, columns, rows):
 TS_COLUMNS = ['rlnMicrographName', 'rlnTomoYTilt', 'rlnDefocusU',
               'rlnDefocusV', 'rlnDefocusAngle', 'rlnCtfAstigmatism',
               'rlnTomoDeformationCoefficients']
+
+
+PROGRAMS = {'RELION_WARP_CONVERT': {'launcher': 'convert.sh'},
+            'MISSALIGNMENT': {'launcher': 'missalignment.sh'},
+            'WARP': {'launcher': 'warp.sh'}}
 
 
 class FakePipeline:
@@ -155,8 +161,58 @@ class TestConvertedTable(unittest.TestCase):
             rc.fix_converted_table(Table(['rlnMicrographName']))
 
 
+class TestConverterLauncher(unittest.TestCase):
+    """ The converter is a program of its own; installations without it in
+    the configuration use the launcher of Miss-Alignment. """
+
+    def _launcher(self, programs, args=None, **kwargs):
+        pipeline = FakePipeline('.')
+        if args is not None:
+            pipeline._args = args
+        with mock.patch.object(rc.ProcessingConfig, 'get_programs',
+                               return_value=programs):
+            return rc.converter_launcher(pipeline, **kwargs)
+
+    def test_launcher_of_the_job(self):
+        """ The launcher given in the form goes first. """
+        args = {rc.CONVERTER_LAUNCHER_ARG: ' my_convert.sh '}
+        self.assertEqual(self._launcher(PROGRAMS, args, fallback='my_miss.sh'),
+                         'my_convert.sh')
+        self.assertEqual(self._launcher({}, args), 'my_convert.sh')
+        # Left empty: the one of the configuration
+        self.assertEqual(
+            self._launcher(PROGRAMS, {rc.CONVERTER_LAUNCHER_ARG: ''}),
+            'RELION_WARP_CONVERT.sh')
+
+    def test_own_program(self):
+        self.assertEqual(self._launcher(PROGRAMS), 'RELION_WARP_CONVERT.sh')
+        # Also for a job with its own Miss-Alignment launcher
+        self.assertEqual(self._launcher(PROGRAMS, fallback='my_miss.sh'),
+                         'RELION_WARP_CONVERT.sh')
+
+    def test_missalignment_environment(self):
+        programs = {k: v for k, v in PROGRAMS.items()
+                    if k != rc.CONVERTER_PROGRAM}
+        self.assertEqual(self._launcher(programs), 'MISSALIGNMENT.sh')
+        self.assertEqual(self._launcher(programs, fallback='my_miss.sh'),
+                         'my_miss.sh')
+        # A program without launcher is not a configured one
+        programs[rc.CONVERTER_PROGRAM] = {'launcher': ''}
+        self.assertEqual(self._launcher(programs), 'MISSALIGNMENT.sh')
+
+    def test_not_configured(self):
+        with self.assertRaises(Exception) as ctx:
+            self._launcher({'WARP': {'launcher': 'warp.sh'}})
+        self.assertIn('RELION_WARP_CONVERT', str(ctx.exception))
+        self.assertIn('MISSALIGNMENT', str(ctx.exception))
+
+
 class TestRefinedTiltSeries(unittest.TestCase):
     def setUp(self):
+        patcher = mock.patch.object(rc.ProcessingConfig, 'get_programs',
+                                    return_value=PROGRAMS)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self._tmp = tempfile.TemporaryDirectory()
         self.project = os.path.realpath(self._tmp.name)
         self.cwd = os.getcwd()
@@ -184,10 +240,10 @@ class TestRefinedTiltSeries(unittest.TestCase):
             pipeline, batch, self.xmlFolder, self.inputStar, ['TS_1', 'TS_2'])
         self.assertEqual(star, f'{self.job}/{rc.REFINED_STAR}')
 
-        # The converter of the Miss-Alignment environment, with only the
-        # tilt series asked for, and its input removed afterwards
+        # The converter with its own launcher and only the tilt series
+        # asked for, its input removed afterwards
         label, args, launcher = pipeline.commands[0]
-        self.assertEqual(launcher, 'MISSALIGNMENT.sh')
+        self.assertEqual(launcher, 'RELION_WARP_CONVERT.sh')
         self.assertIn('export', args)
         self.assertTrue(os.path.isabs(args['--run-directory']))
         self.assertFalse(os.path.exists(args['--input-star']))

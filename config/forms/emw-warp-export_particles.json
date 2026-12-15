@@ -1,7 +1,7 @@
 {
     "name": "emw-warp-export_particles",
     "label": "Warp - Export Particles",
-    "help": "Warp wrapper to export particle images (2D or 3D) from tilt-series for subtomogram averaging.\n\nThe particles come from one of two places (*Particles from*):\n- *Coordinates*: a picking job or a RELION particles set, as usual.\n- *M population*: a species of an M population. The particles are exported with the positions and angles refined by M, from the tilt series refined by M. Use it to continue in RELION after M, for example to classify (without alignment) and then select the particles in the population with Warp M Subset Species.\n\n*What you get*: optimisation_set.star (particles.star and tomograms.star) for RELION. From an M population, tomograms.star describes the tilt series as M refined them (image warp and defocus of every tilt; the stage angles and the magnification correction of M have no place in the RELION description). This step uses relion-warp-convert (Miss-Alignment environment). With several sources, each one is exported in its own folder of the job (sources/<name>) and the files of the job folder hold all of them. From coordinates, tomograms.star describes the tilt series as the input tomograms do.\n\nIt will run the following program:\n\n*REFERENCES*:\n[[https://warpem.github.io/warp/reference/warptools/api/tilt_series/?h=ts_export_particles#ts_export_particles][ts_export_particles]]",
+    "help": "Warp wrapper to export particle images (2D or 3D) from tilt-series for subtomogram averaging.\n\nThe particles come from one of two places (*Particles from*):\n- *Coordinates*: a picking job or a RELION particles set, as usual.\n- *M population*: a species of an M population. The particles are exported with the positions and angles refined by M, from the tilt series refined by M. Use it to continue in RELION after M, for example to classify (without alignment) and then select the particles in the population with Warp M Subset Species.\n\n*What you get*: optimisation_set.star (particles.star and tomograms.star) for RELION. From an M population, tomograms.star describes the tilt series as M refined them (image warp and defocus of every tilt; the stage angles and the magnification correction of M have no place in the RELION description). This step needs relion-warp-convert: the program RELION_WARP_CONVERT of the configuration or, if it is not defined there, the launcher of Miss-Alignment. With several sources, each one is exported in its own folder of the job (sources/<name>) and the files of the job folder hold all of them. From coordinates, tomograms.star describes the tilt series as the input tomograms do.\n\nIt will run the following program:\n\n*REFERENCES*:\n[[https://warpem.github.io/warp/reference/warptools/api/tilt_series/?h=ts_export_particles#ts_export_particles][ts_export_particles]]",
     "wizards": [
         {
             "id": "export_box",
@@ -168,6 +168,13 @@
                             "label": "WARP",
                             "paramClass": "StringParam",
                             "help": "Launcher to use for Warp"
+                        },
+                        {
+                            "name": "launcher_relion_warp_convert",
+                            "label": "RELION-WARP-CONVERT",
+                            "paramClass": "StringParam",
+                            "condition": "particles_origin == 1",
+                            "help": "Launcher to use for relion-warp-convert (only used with an M population). Leave empty to use EMWRAP_CONFIG default (RELION_WARP_CONVERT or, if it is not defined there, the launcher of Miss-Alignment)."
                         }
                     ]
                 }

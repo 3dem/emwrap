@@ -31,6 +31,11 @@ read here from the XML files (see ``xml_defocus``).
 Not written, because RELION has no model for them: the stage angles of every
 tilt refined by M (GridAngleX/Y/Z: in Warp they rotate the particle in a tilt
 without moving it) and the magnification correction.
+
+The converter is a program of its own (https://github.com/3dem/relion-warp-convert,
+it only needs warpylib): its launcher is the one given in the form of the job
+or the one of RELION_WARP_CONVERT in EMWRAP_CONFIG['programs'], see
+``converter_launcher``.
 """
 
 import os
@@ -39,10 +44,17 @@ from emtools.utils import Color
 from emtools.jobs import Args
 from emtools.metadata import StarFile, Table, WarpXml
 
+from emwrap.base import ProcessingConfig
+
 
 CONVERTER = 'relion-warp-convert'
-# The converter is installed in the Miss-Alignment environment
-CONVERTER_PROGRAM = 'MISSALIGNMENT'
+# Program of EMWRAP_CONFIG['programs'] with the launcher of the converter,
+# and parameter of the jobs to give another one
+CONVERTER_PROGRAM = 'RELION_WARP_CONVERT'
+CONVERTER_LAUNCHER_ARG = 'launcher_relion_warp_convert'
+# Used when the converter has no program of its own: it is often installed
+# in the environment of Miss-Alignment (as its README suggests)
+CONVERTER_FALLBACK_PROGRAM = 'MISSALIGNMENT'
 
 TS_STAR_COLUMN = 'rlnTomoTiltSeriesStarFile'
 # Columns of the 'global' table that the converter sets with the image warp
@@ -128,6 +140,34 @@ def _write_table(tableName, table, starFile):
     os.replace(tmpFile, starFile)
 
 
+def converter_launcher(pipeline, fallback=None):
+    """ Launcher of relion-warp-convert: the one given in the form of the
+    job ('launcher_relion_warp_convert') or the one of its own program in
+    EMWRAP_CONFIG['programs'] (RELION_WARP_CONVERT). If that program is not
+    defined, 'fallback' (a launcher) or the launcher of Miss-Alignment, for
+    the installations that have the converter in its environment. """
+    args = getattr(pipeline, '_args', None) or {}
+    if launcher := str(args.get(CONVERTER_LAUNCHER_ARG, '') or '').strip():
+        return launcher
+
+    programs = ProcessingConfig.get_programs()
+
+    def _defined(program):
+        return bool(programs.get(program, {}).get('launcher', ''))
+
+    if _defined(CONVERTER_PROGRAM):
+        return pipeline.get_launcher(CONVERTER_PROGRAM)
+    if fallback:
+        return fallback
+    if _defined(CONVERTER_FALLBACK_PROGRAM):
+        return pipeline.get_launcher(CONVERTER_FALLBACK_PROGRAM)
+    raise Exception(
+        f"No launcher for {CONVERTER}: define the program "
+        f"{CONVERTER_PROGRAM} in EMWRAP_CONFIG['programs'] (or "
+        f"{CONVERTER_FALLBACK_PROGRAM}, if the converter is installed in "
+        f"its environment).")
+
+
 def export_to_relion(pipeline, batch, xmlFolder, inputStar, outputStar,
                      launcher=None, defocus=False):
     """ Write the tilt series of 'inputStar' with the alignment of the XML
@@ -138,7 +178,7 @@ def export_to_relion(pipeline, batch, xmlFolder, inputStar, outputStar,
     With 'defocus', the defocus of every tilt is also taken from the XML
     files (tilt series refined by M). Returns the number of tilt series.
     """
-    launcher = launcher or pipeline.get_launcher(CONVERTER_PROGRAM)
+    launcher = launcher or converter_launcher(pipeline)
     args = Args({
         CONVERTER: '',
         'export': '',
