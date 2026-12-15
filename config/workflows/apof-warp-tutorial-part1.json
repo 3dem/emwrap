@@ -93,8 +93,8 @@
             }
         },
         {
-            "jobid": "WarpCtfRec/job004",
-            "jobtype": "emw-warp-ctfrec",
+            "jobid": "WarpReconstruct/job004",
+            "jobtype": "emw-warp-reconstruct",
             "params": {
                 "ts_ctf.window": "512",
                 "ts_ctf.range_low": "30",
@@ -124,7 +124,7 @@
                 "pytom_extract.tophat-filter": true,
                 "pytom_extract.tophat-connectivity": "1",
                 "gpus": "2",
-                "input_tomograms": "WarpCtfRec/job004/tomograms.star",
+                "input_tomograms": "WarpReconstruct/job004/tomograms.star",
                 "pytom.angular-search": "20",
                 "pytom.mask": "PyTom/job008/emd_15854_template_mask.mrc",
                 "pytom.template": "PyTom/job008/emd_15854_template.mrc",
@@ -141,7 +141,7 @@
                 "ts_export_particles.perdevice": "2",
                 "filters.particles_min": "0",
                 "gpus": "2",
-                "input_tomograms": "WarpCtfRec/job004/tomograms.star",
+                "input_tomograms": "WarpReconstruct/job004/tomograms.star",
                 "input_coordinates": "PyTom/job005/optimisation_set.star",
                 "launcher_warp": "",
                 "ts_export_particles.box": "64",

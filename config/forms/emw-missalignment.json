@@ -265,7 +265,13 @@
                             "name": "launcher_missalignment",
                             "label": "Missalignment",
                             "paramClass": "StringParam",
-                            "help": "Launcher to use for Miss-alignment and relion-warp-convert (relion-warp-convert must be installed in the same environment, see its README)."
+                            "help": "Launcher to use for Miss-alignment."
+                        },
+                        {
+                            "name": "launcher_relion_warp_convert",
+                            "label": "RELION-WARP-CONVERT",
+                            "paramClass": "StringParam",
+                            "help": "Launcher to use for relion-warp-convert. Leave empty to use EMWRAP_CONFIG default (RELION_WARP_CONVERT or, if it is not defined there, the Miss-alignment launcher: the converter must then be installed in the same environment, see its README)."
                         }
                     ]
                 }

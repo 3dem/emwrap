@@ -30,21 +30,21 @@ from emtools.metadata import StarFile, Table
 from .warp import WarpBasePipeline
 from .warp_mctf import WarpMotionCtf
 from .warp_tsalign import WarpTsAlign
-from .warp_ctfrec import WarpCtfReconstruct
+from .warp_reconstruct import WarpReconstruct
 
 
 class WarpOTF(WarpBasePipeline):
     """ Warp wrapper to the following steps in streaming:
         - warp_mctf
         - warp_tsalign
-        - warp_ctfrec
+        - warp_reconstruct
 
     Each tilt series is processed in its own batch folder (tmp/<batch_id>),
     running the three steps one after the other. When a batch is done, its
     Warp files are merged into the job folder (fixing the paths that Warp
     stores pointing to the batch folder) and the Relion STAR files are
     updated. The outputs (aligned_tilt_series.star and tomograms.star) should
-    be equivalent to the ones from running WarpMctf + WarpTsAlign + WarpCtfRec.
+    be equivalent to the ones from running WarpMctf + WarpTsAlign + WarpReconstruct.
     """
     name = 'emw-warp-otf'
 
@@ -162,7 +162,7 @@ class WarpOTF(WarpBasePipeline):
     def _checkCtfRec(self, step, tsName):
         recPath = step.join(step.TS, 'reconstruction')
         if not glob(os.path.join(recPath, f'{tsName}_*.mrc')):
-            raise Exception(f"WarpCtfReconstruct: missing reconstructed "
+            raise Exception(f"WarpReconstruct: missing reconstructed "
                             f"tomogram for TS {tsName} in {recPath}")
 
     def get_preprocessing_proc(self, gpu):
@@ -221,7 +221,7 @@ class WarpOTF(WarpBasePipeline):
             # 3. Run CTF Reconstruction
             ctf_args = self._ctfrecArgs(mctf_args)
             self.log(f"OTF - CTF/reconstruction arguments: {ctf_args}")
-            step = self._runStep(WarpCtfReconstruct, ctf_args, batch, gpu, inputTs)
+            step = self._runStep(WarpReconstruct, ctf_args, batch, gpu, inputTs)
             self._checkCtfRec(step, tsName)
 
         return _preprocessing

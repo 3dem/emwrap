@@ -33,7 +33,7 @@ class TestApoFWarp(TestApoF):
         'emw-import-ts',
         'emw-warp-mctf',
         'emw-warp-tsalign',
-        'emw-warp-ctfrec',
+        'emw-warp-reconstruct',
     ]
 
     medium_job_types = [
@@ -41,7 +41,7 @@ class TestApoFWarp(TestApoF):
         'emw-pytom-create_template',
         'emw-warp-mctf',
         'emw-warp-tsalign',
-        'emw-warp-ctfrec',
+        'emw-warp-reconstruct',
         'emw-pytom',
         'emw-warp-export_particles',
     ]
@@ -65,7 +65,7 @@ class TestApoFWarp(TestApoF):
         'emw-pytom-create_template': ['emd_15854_template.mrc', 'emd_15854_template_mask.mrc'],
         'emw-warp-mctf': 'tilt_series.star',
         'emw-warp-tsalign': 'aligned_tilt_series.star',
-        'emw-warp-ctfrec': 'tomograms.star',
+        'emw-warp-reconstruct': 'tomograms.star',
         'emw-pytom': 'optimisation_set.star',
         'emw-warp-export_particles': 'optimisation_set.star',
         'relion.initialmodel.tomo': 'initial_model.mrc',

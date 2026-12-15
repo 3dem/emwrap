@@ -149,7 +149,7 @@ def aretomo(inputJob, gpus="0 1 2 3", perdevice=2):
 def ctfrec(inputJob, gpus="0 1 2 3", perdevice=2):
     argsJson = {
         "acquisition": acquisition,
-        "emw-warp-ctfrec": {
+        "emw-warp-reconstruct": {
             "in_movies": "FIXME: WARP FOLDER",
             "output": "FIXME: OUTPUT DIRECTORY",
             "gpu": gpus,
@@ -171,8 +171,8 @@ def ctfrec(inputJob, gpus="0 1 2 3", perdevice=2):
             }
         }
     }
-    cmd = 'emw-relion -r "python -m emwrap.warp.warp_ctfrec --json {argsFn} -i {inputStr}" -w'
-    runJob(cmd, argsJson, inputJob, 'warp_ctfrec')
+    cmd = 'emw-relion -r "python -m emwrap.warp.warp_reconstruct --json {argsFn} -i {inputStr}" -w'
+    runJob(cmd, argsJson, inputJob, 'warp_reconstruct')
 
 
 def pytom(inputJob, gpus="0 1 2 3"):

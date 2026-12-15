@@ -21,12 +21,17 @@ from emtools.jobs import Batch, Args
 from emtools.metadata import StarFile, Table, RelionStar, WarpPopulation
 
 from .warp import WarpBasePipeline
+from .warp_export_particles import SOURCES as EXPORT_SOURCES
+from . import m_species
 
 
 class WarpMtoolsCreate(WarpBasePipeline):
     """ Script to run MTools create_population, create_source, and create_species.
     Uses form emw-warp-mtools_create.json and follows the command structure
     from sample_scripts/MCore_alliters.txt.
+
+    The steps are methods that emw-warp-mtools_add_species (WarpMtoolsAddSpecies)
+    redefines to add the species to an existing population instead.
     """
     name = 'emw-warp-mtools_create'
     SOURCES = 'sources'
@@ -37,10 +42,50 @@ class WarpMtoolsCreate(WarpBasePipeline):
         'rlnTomoSizeX', 'rlnTomoSizeY', 'rlnTomoSizeZ',
         'rlnTomoTiltSeriesPixelSize', 'wrpTomostar',
     )
+    # A new population needs at least one source
+    SOURCES_REQUIRED = True
+    # Optional parameter (of the jobs that have it in their form) with the
+    # tomograms.star of the particles, for the ones that can not be found
+    # from the sources or from the particle images
+    PARTICLES_TOMOGRAMS = 'particles_tomograms'
+    # What to do when no tomograms.star of the particles is found
+    TOMOGRAMS_HINT = "Check WARP source folders or particle image paths."
+    RUN_MESSAGE = ("Running MTools create_population, create_source, "
+                   "create_species.")
+
+    def _checkArgs(self):
+        """ Fail on parameters that this job does not take. """
+        for key in ('input_population', 'input_species_population'):
+            if str(self._args.get(key, '') or '').strip():
+                raise Exception(
+                    f"Parameter '{key}' is not used by this job any more: to "
+                    f"add a species to an existing population use the job "
+                    f"'Warp M Add Species' (emw-warp-mtools_add_species).")
+
+    def _warpParticlesStarName(self):
+        """ Name of the Warp particles STAR under m/. """
+        return self.WARP_PARTICLES_STAR
 
     def _warpParticlesStarPath(self):
         """Project-relative path to the Warp particles STAR under m/."""
-        return f'{self.M}/{self.WARP_PARTICLES_STAR}'
+        return f'{self.M}/{self._warpParticlesStarName()}'
+
+    def _linkInput(self, path):
+        """ Link a project file into the job folder and return its name
+        there. The link of a previous run of the job is replaced. """
+        return self.linkProjectPath(self.path, path)
+
+    def _populationName(self):
+        """ Name of the population of this job (without .population). """
+        return self._args.get('create_population.name', 'population')
+
+    def _speciesName(self):
+        return str(self._args.get('create_species.name', '') or '').strip()
+
+    def _selectParticles(self, table):
+        """ Particles of the Warp particles table that go into the species:
+        all of them in a new population. """
+        return table
 
     def _findHalfMap(self, particles_relion, i):
         """ Return the Relion half map matching a particles STAR file.
@@ -60,14 +105,22 @@ class WarpMtoolsCreate(WarpBasePipeline):
         return candidates[0]
 
     @staticmethod
-    def _tomogramsStarFromParticlePath(particle_path):
-        """Infer a project-relative tomograms.star from a particle image path."""
+    def _tomogramsStarsFromParticlePath(particle_path):
+        """ Project-relative tomograms.star files where the tomogram of a
+        particle image exported by Warp Particles Export may be: the one
+        next to its Particles folder and, if the job exported several
+        sources of a population (<job>/sources/<name>/Particles), the one
+        of the job, which has the tomograms of all of them. """
         parts = str(particle_path).replace('\\', '/').split('/')
-        if 'Particles' in parts:
-            idx = parts.index('Particles')
-            if idx >= 1:
-                return '/'.join(parts[:idx]) + '/tomograms.star'
-        return None
+        if 'Particles' not in parts:
+            return []
+        idx = parts.index('Particles')
+        if idx < 1:
+            return []
+        stars = ['/'.join(parts[:idx]) + '/tomograms.star']
+        if idx >= 3 and parts[idx - 2] == EXPORT_SOURCES:
+            stars.append('/'.join(parts[:idx - 2]) + '/tomograms.star')
+        return stars
 
     @staticmethod
     def _warpTomoName(tomo_row):
@@ -108,36 +161,52 @@ class WarpMtoolsCreate(WarpBasePipeline):
             lookup[row.rlnTomoName] = row
 
     def _collectTomogramsStars(self, particles_table):
-        """Collect tomograms.star files used to match particle rlnTomoName."""
+        """ tomograms.star files used to match particle rlnTomoName, in
+        the order to read them: the ones of the sources and of the jobs
+        that exported the particles and, last (its tomograms replace the
+        others), the one given in PARTICLES_TOMOGRAMS. """
         tomograms_stars = set()
 
-        for source in self._get_sources():
+        for source in self._get_sources(required=False):
             star = os.path.join(source['warp_folder'], self.TOMO_METADATA_STAR)
             if self.projectExists(star):
                 tomograms_stars.add(self.toProjectPath(star))
 
         image_col = 'rlnImageName' if particles_table.hasColumn('rlnImageName') else None
         if image_col:
+            checked = set()
             for row in particles_table:
                 image_path = getattr(row, image_col, '')
                 if not image_path:
                     continue
-                star = self._tomogramsStarFromParticlePath(
-                    self.toProjectPath(image_path))
-                if star and self.projectExists(star):
-                    tomograms_stars.add(star)
+                for star in self._tomogramsStarsFromParticlePath(
+                        self.toProjectPath(image_path)):
+                    if star not in checked:
+                        checked.add(star)
+                        if self.projectExists(star):
+                            tomograms_stars.add(star)
+
+        tomograms_stars = sorted(tomograms_stars)
+        given = str(self._args.get(self.PARTICLES_TOMOGRAMS, '') or '').strip()
+        if given:
+            if not self.projectExists(given):
+                raise Exception(
+                    f"Tomograms of the particles not found: {given}")
+            given = self.toProjectPath(given)
+            tomograms_stars = [s for s in tomograms_stars if s != given]
+            tomograms_stars.append(given)
 
         if not tomograms_stars:
             raise Exception(
                 "Could not find tomograms.star metadata to convert particle "
-                "coordinates. Check WARP source folders or particle image paths."
+                f"coordinates. {self.TOMOGRAMS_HINT}"
             )
         return tomograms_stars
 
     def _collectTomoLookup(self, particles_table):
         """Build tomogram metadata lookup keyed by rlnTomoName."""
         lookup = {}
-        for star in sorted(self._collectTomogramsStars(particles_table)):
+        for star in self._collectTomogramsStars(particles_table):
             self._mergeTomoLookup(lookup, star)
 
         missing = sorted({
@@ -235,7 +304,6 @@ class WarpMtoolsCreate(WarpBasePipeline):
 
         abs_path = self.project.join(particles_relion)
         particles_table = RelionStar.readTomoParticles(abs_path)
-        
 
         self.log(
             "Preparing particles STAR for Warp: converting coordinates and "
@@ -245,10 +313,11 @@ class WarpMtoolsCreate(WarpBasePipeline):
 
         optics_ps = self._opticsPixelSizes(
             StarFile.getTableFromFile('optics', abs_path))
-        converted_table = self._convertParticlesTableToWarp(
-            particles_table, tomo_lookup, optics_ps)
+        converted_table = self._selectParticles(
+            self._convertParticlesTableToWarp(
+                particles_table, tomo_lookup, optics_ps))
 
-        out_star = self.join(self.M, self.WARP_PARTICLES_STAR)
+        out_star = self.join(self.M, self._warpParticlesStarName())
         all_tables = StarFile.getTablesDict(abs_path)
         with StarFile(out_star, 'w') as sf_out:
             sf_out.writeTimeStamp()
@@ -291,12 +360,20 @@ class WarpMtoolsCreate(WarpBasePipeline):
                     return star_path
         return None
 
-    def _get_sources(self):
-        """Return validated source rows from the sources TableParam."""
+    def _get_sources(self, required=None):
+        """Return validated source rows from the sources TableParam.
+
+        Args:
+            required: fail if there is no source (default: SOURCES_REQUIRED).
+        """
+        if required is None:
+            required = self.SOURCES_REQUIRED
         sources = self._parse_sources_param()
 
         if not sources:
-            raise Exception("At least one source is required.")
+            if required:
+                raise Exception("At least one source is required.")
+            return []
 
         result = []
         seen_names = set()
@@ -318,14 +395,15 @@ class WarpMtoolsCreate(WarpBasePipeline):
             seen_names.add(name)
             result.append({'name': name, 'warp_folder': warp_folder})
 
-        if not result:
+        if not result and required:
             raise Exception("At least one source is required.")
         return result
 
-    def runBatch(self, batch, **kwargs):
-        self._prepared_particles_relion = None
+    def _setupPopulation(self, batch):
+        """ Create the population of the job.
+        Return its path, relative to the job folder. """
         batch.mkdir(self.M)
-        pop_name = self._args.get('create_population.name', 'population')
+        pop_name = self._populationName()
         args = Args({
             'MTools': 'create_population',
             '--directory': self.M,
@@ -336,11 +414,14 @@ class WarpMtoolsCreate(WarpBasePipeline):
 
         if not self.exists(pop_path):
             raise Exception(f"create_population: Error, population file was not generated: {pop_path}")
+        return pop_path
 
+    def _createSources(self, batch, pop_path):
+        """ Import the Warp folder of every source and add it to the
+        population with MTools create_source. """
         sources = self._get_sources()
         self.mkdir(self.M, self.SOURCES)
 
-        pop_arg = '--population'
         subargs = self.get_subargs('create_source', '--')
         subargs = {k: v for k, v in subargs.items()
                    if v is not None and str(v).strip() != ''}
@@ -371,7 +452,7 @@ class WarpMtoolsCreate(WarpBasePipeline):
             args = Args({'MTools': 'create_source'})
             args.update(subargs)
             args.update({
-                pop_arg: pop_from_source,
+                '--population': pop_from_source,
                 '--name': source_name,
                 '--processing_settings': self.TSS,
             })
@@ -379,48 +460,64 @@ class WarpMtoolsCreate(WarpBasePipeline):
                                work_dir=source_dir)
             WarpPopulation(self.join(pop_path)).getSource(source_name)
 
-        def _validate(key, value):
-            path = self.project.join(value) if value else value
-            if not value or not os.path.exists(path):
-                raise Exception(f"Expected file '{key}' does not exist: {value}")
-            return True
+    def _validateFile(self, key, value):
+        """ Fail if a project file needed by create_species does not exist. """
+        path = self.project.join(value) if value else value
+        if not value or not os.path.exists(path):
+            raise Exception(f"Expected file '{key}' does not exist: {value}")
+        return True
 
-        original_particles_relion = str(
+    def _speciesInputs(self, subargs, pop_path):
+        """ Set in the arguments of create_species the particles, the half
+        maps and the mask of the new species: those of a Relion refinement.
+        """
+        particles_relion = str(
             self._args.get('create_species.particles_relion', '')).strip()
-        prepared_particles_relion = None
-        if original_particles_relion and _validate(
-                'particles STAR', original_particles_relion):
-            prepared_particles_relion = self._prepareParticlesRelionForWarp(
-                original_particles_relion)
+        prepared = particles_relion and self._validateFile(
+            'particles STAR', particles_relion)
+        if prepared:
+            self._prepareParticlesRelionForWarp(particles_relion)
+
+        if self._validateFile('mask', subargs.get('--mask', '')):
+            subargs['--mask'] = self._linkInput(subargs['--mask'])
+
+        if prepared:
+            subargs['--particles_relion'] = self._warpParticlesStarPath()
+            for i in range(1, 3):
+                half = self._findHalfMap(particles_relion, i)
+                if self._validateFile(f'half{i} map', half):
+                    subargs[f'--half{i}'] = self._linkInput(half)
+
+    def _checkSpecies(self, population, species_name):
+        """ Check the species that create_species wrote. """
+        population.getSpecies(species_name)
+        self.log(f"Population '{population.Name}' has species (pixel size): "
+                 f"{m_species.species_pixel_sizes(population)}")
+
+    def runBatch(self, batch, **kwargs):
+        self._prepared_particles_relion = None
+        species_name = self._speciesName()
+        if not species_name:
+            raise Exception("create_species.name is required.")
+
+        pop_path = self._setupPopulation(batch)
+        self._createSources(batch, pop_path)
 
         # MTools create_species ${POPULATION} --name ... --diameter ... etc.
         args = Args({
             'MTools': 'create_species',
-            pop_arg: pop_path,
+            '--population': pop_path,
         })
 
         subargs = self.get_subargs('create_species', '--')
         subargs = {k: v for k, v in subargs.items() if v is not None and str(v).strip() != ''}
-        species_name = str(self._args.get('create_species.name', '')).strip()
-        if not species_name:
-            raise Exception("create_species.name is required.")
-
-        if _validate('mask', subargs.get('--mask', '')):
-            subargs['--mask'] = self.link(subargs['--mask'])
-
-        if prepared_particles_relion:
-            subargs['--particles_relion'] = self._warpParticlesStarPath()
-            for i in range(1, 3):
-                half = self._findHalfMap(original_particles_relion, i)
-                if _validate(f'half{i} map', half):
-                    subargs[f'--half{i}'] = self.link(half)
+        self._speciesInputs(subargs, pop_path)
 
         extra = Args.fromString(self._args.get('extra_create_species', ''))
         args.update(subargs)
         args.update(extra)
         self.batch_execute('create_species', batch, args, call=True)
-        population = WarpPopulation(self.join(pop_path))
-        population.getSpecies(species_name)
+        self._checkSpecies(WarpPopulation(self.join(pop_path)), species_name)
 
         self.updateBatchInfo(batch)
 
@@ -432,7 +529,7 @@ class WarpMtoolsCreate(WarpBasePipeline):
         'only_output' the checks done by runBatch are skipped altogether.
         """
         self.log("Registering output population and species.")
-        pop_name = self._args.get('create_population.name', 'population')
+        pop_name = self._populationName()
         population_file = batch.join(self.M, f"{pop_name}.population")
 
         if not os.path.isfile(population_file):
@@ -460,8 +557,9 @@ class WarpMtoolsCreate(WarpBasePipeline):
         """ Run MTools create steps and register outputs. """
         batch = Batch(id=self.name, path=self.path)
         input_run = self._args.get('input_run')
+        self._checkArgs()
         if self._args.get('__j') != 'only_output':
-            self.log("Running MTools create_population, create_source, create_species.")
+            self.log(self.RUN_MESSAGE)
             self.runBatch(batch, input_run=input_run)
         else:
             self.log("Received special argument 'only_output', only registering outputs.")

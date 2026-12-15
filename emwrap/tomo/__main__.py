@@ -63,7 +63,7 @@ class EMhubTomo:
             jobtype = action.split(':', 1)[1]
             if not jobtype:
                 raise Exception("Missing JOB_TYPE in '--config form:JOB_TYPE'.")
-            if jobtype not in ProcessingConfig.get_jobs():
+            if ProcessingConfig.get_job_conf(jobtype) is None:
                 raise Exception(
                     f"Job type: {jobtype} is not a known emwrap job type "
                     "(see ProcessingConfig.get_jobs()).")

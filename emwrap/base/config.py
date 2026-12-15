@@ -130,10 +130,10 @@ class ProcessingConfig:
             "label": "MissAlignment",
             "output": "MissAlignment"
         },
-        "emw-warp-ctfrec": {
-            "launcher": "emwrap.warp.warp_ctfrec",
-            "label": "Warp CTF and Reconstruction",
-            "output": "WarpCtfRec"
+        "emw-warp-reconstruct": {
+            "launcher": "emwrap.warp.warp_reconstruct",
+            "label": "Warp Reconstruction",
+            "output": "WarpReconstruct"
         },
         "emw-warp-otf": {
             "launcher": "emwrap.warp.warp_otf",
@@ -172,6 +172,11 @@ class ProcessingConfig:
             "label": "Warp M Create Population",
             "output": "WarpMCreatePopulation"
         },
+        "emw-warp-mtools_add_species": {
+            "launcher": "emwrap.warp.warp_mtools_add_species",
+            "label": "Warp M Add Species",
+            "output": "WarpMAddSpecies"
+        },
         "emw-warp-mcore": {
             "launcher": "emwrap.warp.warp_mcore",
             "label": "Warp MCore Refine",
@@ -186,6 +191,11 @@ class ProcessingConfig:
             "launcher": "emwrap.warp.warp_mtools_resample",
             "label": "Warp M Resample",
             "output": "WarpMResample"
+        },
+        "emw-warp-mtools_subset": {
+            "launcher": "emwrap.warp.warp_mtools_subset",
+            "label": "Warp M Subset Species",
+            "output": "WarpMSubset"
         },
         "relion.motioncorr.tomo": {
             "launcher": "emwrap.relion.native",
@@ -274,6 +284,14 @@ class ProcessingConfig:
         }
     }
 
+    # JOB TYPES MERGED INTO ANOTHER ONE: {old type: type that replaces it}.
+    # The jobs saved with the old type keep it and their folder, and are
+    # handled as jobs of the new type (label, form and launcher). The old
+    # type is not offered any more: new jobs are created with the new one.
+    _job_aliases = {
+        "emw-warp-ctfrec": "emw-warp-reconstruct"
+    }
+
     # PACKAGES to group the jobs depending on their prefixes
     _packages = [
         { "name": "emwrap"},
@@ -353,8 +371,14 @@ class ProcessingConfig:
         return cls.get_queues_dict().get(queue_name, None)
 
     @classmethod
+    def get_job_type(cls, jobtype):
+        """ Return the job type that handles this one: the same type or,
+        for a type that was merged into another one, that other type. """
+        return cls._job_aliases.get(jobtype, jobtype)
+
+    @classmethod
     def get_job_conf(cls, jobtype):
-        return cls.get_jobs().get(jobtype)
+        return cls.get_jobs().get(cls.get_job_type(jobtype))
 
     @classmethod
     def is_job_visible(cls, jobtype):
@@ -369,11 +393,12 @@ class ProcessingConfig:
 
     @classmethod
     def get_job_form_file(cls, jobtype):
-        return os.path.join(cls.get_forms_dir(), f'{jobtype}.json')
+        return os.path.join(cls.get_forms_dir(),
+                            f'{cls.get_job_type(jobtype)}.json')
 
     @classmethod
     def get_job_form(cls, jobtype):
-        if jobtype in cls.get_jobs():
+        if cls.get_job_type(jobtype) in cls.get_jobs():
             jsonFile = cls.get_job_form_file(jobtype)
             if os.path.exists(jsonFile):
                 with open(jsonFile) as f:

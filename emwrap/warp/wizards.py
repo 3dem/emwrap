@@ -21,7 +21,9 @@ import re
 
 from emwrap.base.wizards import (WizardAdaptor, WizardError,
                                  ExportTomoParticlesWizard, VolumeMaskWizard,
-                                 tomograms_from_optimisation_set)
+                                 tomograms_from_optimisation_set, to_bool)
+from . import m_species
+from .warp_mtools_add_species import WarpMtoolsAddSpecies
 
 
 class WarpExportParticlesAdaptor(WizardAdaptor):
@@ -53,35 +55,42 @@ class WarpExportParticlesAdaptor(WizardAdaptor):
 
 
 # Volume of the first class of a Relion iteration (e.g. run_it025_class001.mrc,
-# run_ct5_it025_class001.mrc)
-RELION_ITER_CLASS001 = re.compile(r'^(.*)_it(\d+)_class001\.mrc$')
+# run_ct5_it025_class001.mrc) or its first half map (run_it025_half1_class001.mrc)
+RELION_ITER_CLASS001 = re.compile(r'^(.*)_it(\d+)_(half1_)?class001\.mrc$')
 
 
 def relion_last_volume(project, particles):
-    """ Return the project path of the last Relion volume of the particles
-    STAR file of a Relion refinement (<prefix>_data.star): <prefix>_class001.mrc
-    (e.g. run_class001.mrc for run_data.star, or run_it025_class001.mrc for
-    run_it025_data.star) or, if not written yet, the class001 volume of the
-    last iteration with the same prefix. Raise WizardError if none is found. """
+    """ Return the project path of the Relion volume to show for the particles
+    STAR file of a Relion refinement (<prefix>_data.star).
+
+    A classification, or the last iteration of a refinement, writes
+    <prefix>_class001.mrc (run_class001.mrc for run_data.star). The
+    intermediate iterations of a 3D auto-refine only write the half maps, so
+    for run_it025_data.star the volume is run_it025_half1_class001.mrc. If
+    neither exists, return the volume of the last iteration with the same
+    prefix. Raise WizardError if none is found. """
     if not particles.endswith('_data.star'):
         raise WizardError(f"The particles should be a Relion _data.star file: "
                           f"{particles}")
     prefix = particles[:-len('_data.star')]
     volume = f'{prefix}_class001.mrc'
+    halfMap = f'{prefix}_half1_class001.mrc'
     join = lambda p: p if os.path.isabs(p) else project.join(p)
-    if os.path.exists(join(volume)):
-        return volume
+    for candidate in (volume, halfMap):
+        if os.path.exists(join(candidate)):
+            return candidate
 
     folder, base = os.path.split(prefix)
     iterations = []
     if os.path.isdir(join(folder or '.')):
         for fn in os.listdir(join(folder or '.')):
             if (m := RELION_ITER_CLASS001.match(fn)) and m.group(1) == base:
-                iterations.append((int(m.group(2)), fn))
+                # In the same iteration, the full volume before the half map
+                iterations.append((int(m.group(2)), not m.group(3), fn))
     if not iterations:
         raise WizardError(f"No Relion volume was found for the particles "
-                          f"{particles} (expected {volume}).")
-    return os.path.join(folder, max(iterations)[1])
+                          f"{particles} (expected {volume} or {halfMap}).")
+    return os.path.join(folder, max(iterations)[2])
 
 
 class WarpCreateSpeciesMaskAdaptor(WizardAdaptor):
@@ -118,3 +127,64 @@ class WarpCreateSpeciesMaskAdaptor(WizardAdaptor):
 
     def fromWizard(self, outputs, params):
         return {}
+
+
+# Maps of a species in its population, the first one found is shown with the
+# mask: the filtered map or, for a species that M has not refined yet, a
+# half map
+SPECIES_MAPS = ('_filt.mrc', '_half1.mrc')
+
+
+class WarpAddSpeciesMaskAdaptor(WarpCreateSpeciesMaskAdaptor):
+    """ emw-warp-mtools_add_species <-> VolumeMaskWizard
+
+    A species from a Relion refinement: as in emw-warp-mtools_create.
+
+    A species refined by M ('species_origin', taken from the population
+    'input_species_population'): its mask is shown over its map in that
+    population. The mask and the diameter are the ones the species has
+    there or, with 'change_species', the ones given in the form. OK changes
+    nothing.
+    """
+    Job = WarpMtoolsAddSpecies
+
+    def toWizard(self, params):
+        origin = str(params.get(self.Job.SPECIES_ORIGIN) or '').strip()
+        if origin != self.Job.ORIGIN_M:
+            return super().toWizard(params)
+
+        population = str(
+            params.get(self.Job.INPUT_SPECIES_POPULATION) or '').strip()
+        if not population:
+            raise WizardError("Select the population of the species "
+                              "before opening the wizard.")
+        if not os.path.exists(self.join(population)):
+            raise WizardError(f"The population was not found: {population}")
+        try:
+            speciesFile = m_species.species_file(
+                self.join(population), params.get(self.Job.INPUT_SPECIES))
+        except Exception as e:
+            raise WizardError(str(e)) from e
+        # As the population was given (a project path)
+        speciesFile = os.path.normpath(os.path.join(
+            os.path.dirname(population),
+            os.path.relpath(speciesFile, os.path.dirname(self.join(population)))))
+
+        maps = [m_species.species_sibling(speciesFile, suffix)
+                for suffix in SPECIES_MAPS]
+        volume = next((m for m in maps if os.path.exists(self.join(m))), None)
+        if volume is None:
+            raise WizardError(f"No map of the species was found "
+                              f"(expected {' or '.join(maps)}).")
+
+        # The fields of the form are hidden, and may hold old values,
+        # unless the species is changed
+        change = to_bool(params.get('change_species', False))
+        mask = str(params.get('create_species.mask') or '').strip() if change else ''
+        diameter = params.get('create_species.diameter') if change else None
+        return {
+            'volume': volume,
+            'mask': mask or m_species.species_sibling(speciesFile, '_mask.mrc'),
+            'diameter': diameter or m_species.species_params(
+                self.join(speciesFile)).get('DiameterAngstrom')
+        }

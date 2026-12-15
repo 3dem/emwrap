@@ -1,0 +1,161 @@
+{
+    "name": "emw-warp-reconstruct",
+    "label": "Warp - Reconstruction",
+    "help": "Reconstructs tomograms from tilt series with Warp. The CTF of the tilt series is estimated first, or taken from the input.\n\n*When to use it*:\n- *First tomograms*: give the aligned tilt series and estimate the CTF (CTF tab).\n- *Another pixel size*: give the tomograms of a previous job and take the CTF from the input. Only the reconstruction runs.\n- *Tomograms after M*: give the tomograms and an M population, and take the CTF from the input. The tomograms are made from the tilt series as M refined them (alignment, image warp and CTF), for example to pick particles again in better tomograms.\n- *New CTF estimation*: give the tomograms of a previous job and estimate the CTF again.\n\n*What you give*: aligned tilt series, or the tomograms to redo (tomograms.star of a previous job of this type, or a subset of it).\n\n*What you get*: tomograms.star, with the tilt series, their CTF and the new tomograms. The input is not modified.\n\n*Keep in mind*:\n- With a population, only the tilt series that are in it are reconstructed (M keeps those with particles); the job log lists the others. A population with several sources needs one job per source.\n- With a population, tomograms.star describes the tilt series as M refined them (image warp and defocus of every tilt), so the jobs after this one use the refinement of M. The stage angles and the magnification correction of M have no place in the RELION description and are left out. This step needs relion-warp-convert: the program RELION_WARP_CONVERT of the configuration or, if it is not defined there, the launcher of Miss-Alignment.\n- To export particles picked in tomograms made after M, use Warp Particles Export with the tomograms of this job as input tomograms (Particles from: Coordinates): the particles are then extracted from the tilt series refined by M, which this job keeps.\n\n*REFERENCES*:\n[[https://warpem.github.io/warp/reference/warptools/api/tilt_series/?h=ts_ctf#ts_ctf][ts_ctf]]\n[[https://warpem.github.io/warp/reference/warptools/api/tilt_series/?h=ts_reconstruct#ts_reconstruct][ts_reconstruct]]",
+    "sections": [
+        {
+            "label": "Input",
+            "params": [
+                {
+                    "name": "input_tiltseries",
+                    "label": "Tilt series or tomograms:",
+                    "pattern": "",
+                    "help": "Required. The STAR file of the tilt series to reconstruct. Two kinds of input are accepted:\n\n- *Aligned tilt series* (aligned_tilt_series.star of an alignment job, or a subset of it): to make the first tomograms. They have no CTF yet, so set CTF to *Estimate* (CTF tab) and give the voxel size.\n- *Tomograms* (tomograms.star of a Warp Reconstruction job, or a subset of it): to reconstruct again tomograms that already exist, at another voxel size or after M (give the M population below). Their tilt series already have a CTF, so set CTF to *From the input* unless you want to estimate it again. All the tomograms must come from the same Warp job.",
+                    "paramClass": "PathParam",
+                    "pointerClass": "TiltSeriesAligned, Tomograms"
+                },
+                {
+                    "name": "input_population",
+                    "label": "M population (optional):",
+                    "paramClass": "PathParam",
+                    "pointerClass": "WarpPopulation",
+                    "allowsEmpty": true,
+                    "help": "Optional. Leave it empty to reconstruct the tilt series as they are in the input.\n\nGive the .population file of an M job (for example WarpMCore/job042/m/Ribo.population) to reconstruct the tilt series as M refined them (alignment, image warp and CTF). Use it to get better tomograms after M, for example to pick particles again.\n\nWith a population:\n- Set CTF to *From the input* (CTF tab): the CTF is the one refined by M. The job stops if CTF is *Estimate*.\n- Only the tilt series that are in the population are reconstructed (M keeps those with particles). The job log lists the others."
+                },
+                {
+                    "label": "Reconstruct",
+                    "paramClass": "Group",
+                    "params": [
+                        {
+                            "name": "ts_reconstruct.angpix",
+                            "label": "Voxel size (Å/px):",
+                            "paramClass": "FloatParam",
+                            "help": "Voxel size of the new tomograms, in Å/px (for example 10). A larger value gives smaller tomograms with more contrast, which are faster to make and to pick in.\n\nRequired when the input is aligned tilt series. With tomograms as input, leave it empty to keep their voxel size.",
+                            "allowsEmpty": true
+                        },
+                        {
+                            "name": "ts_reconstruct.halfmap_frames",
+                            "label": "Write half-tomograms?",
+                            "paramClass": "BooleanParam",
+                            "help": "Also write two half-tomograms for each tomogram, one from the even frames and one from the odd frames. They are needed to train a denoiser.\n\nIt only works if the motion correction job wrote the averages of the even and odd frames (its option *Output averages halves*)."
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "label": "CTF",
+            "params": [
+                {
+                    "name": "ctf_origin",
+                    "label": "CTF:",
+                    "paramClass": "EnumParam",
+                    "choices": {
+                        "0": "Estimate",
+                        "1": "From the input"
+                    },
+                    "default": "0",
+                    "help": "How the job gets the CTF (defocus) of the tilt series.\n\n- *Estimate*: Warp estimates it (ts_ctf) and then reconstructs. Choose it for aligned tilt series, which have no CTF yet. It can also be used with tomograms, to estimate their CTF again. Not allowed with an M population.\n- *From the input*: the CTF is not estimated and only the reconstruction runs. The CTF is the one of the job that made the input tomograms or, with an M population, the one refined by M. It needs tomograms as input, or an M population."
+                },
+                {
+                    "label": "Estimation",
+                    "paramClass": "Group",
+                    "params": [
+                        {
+                            "name": "ts_ctf.window",
+                            "label": "Window (px)",
+                            "default": 512,
+                            "paramClass": "FloatParam",
+                            "help": "Size of the patches used to estimate the CTF, in binned pixels (--window). Default: 512."
+                        },
+                        {
+                            "paramClass": "Line",
+                            "label": "Resolution range:",
+                            "params": [
+                                {
+                                    "name": "ts_ctf.range_low",
+                                    "label": "low",
+                                    "default": 30,
+                                    "paramClass": "FloatParam",
+                                    "help": "Lowest resolution, in Å, used to fit the CTF (--range_low). Default: 30. Signal at lower resolution than this is ignored."
+                                },
+                                {
+                                    "name": "ts_ctf.range_high",
+                                    "label": "high",
+                                    "default": 4,
+                                    "paramClass": "FloatParam",
+                                    "help": "Highest resolution, in Å, used to fit the CTF (--range_high). Default: 4. Use a larger number if the tilt series have no signal that far."
+                                }
+                            ]
+                        },
+                        {
+                            "paramClass": "Line",
+                            "label": "Defocus range:",
+                            "params": [
+                                {
+                                    "name": "ts_ctf.defocus_min",
+                                    "label": "min",
+                                    "default": 0.5,
+                                    "paramClass": "FloatParam",
+                                    "help": "Smallest defocus that the fit tries, in µm (--defocus_min). Positive values are underfocus. Default: 0.5. Set it below the lowest defocus used in the data collection."
+                                },
+                                {
+                                    "name": "ts_ctf.defocus_max",
+                                    "label": "max",
+                                    "default": 5,
+                                    "paramClass": "FloatParam",
+                                    "help": "Largest defocus that the fit tries, in µm (--defocus_max). Positive values are underfocus. Default: 5. Set it above the highest defocus used in the data collection."
+                                }
+                            ]
+                        }
+                    ],
+                    "condition": "ctf_origin == 0",
+                    "help": "Parameters of the CTF estimation of Warp (ts_ctf)."
+                }
+            ]
+        },
+        {
+            "label": "Compute",
+            "params": [
+                {
+                    "name": "gpus",
+                    "label": "GPUs",
+                    "help": "GPUs to use. A single number N uses N GPUs (ids 0 to N-1), for example 2. Several numbers separated by spaces are the ids of the GPUs to use, for example 0 2."
+                },
+                {
+                    "name": "ts_ctf.perdevice",
+                    "label": "Processes per device",
+                    "default": 2,
+                    "paramClass": "IntParam",
+                    "help": "Number of Warp processes that run on each GPU (--perdevice of ts_ctf and ts_reconstruct). More processes are faster but need more GPU memory: lower it if the job fails with an out of memory error."
+                },
+                {
+                    "label": "Launchers",
+                    "paramClass": "Group",
+                    "help": "Scripts that run the programs of this job. Leave them empty to use the ones of the installation.",
+                    "collapsed": true,
+                    "params": [
+                        {
+                            "name": "register_output_only",
+                            "label": "Register output only",
+                            "paramClass": "BooleanParam",
+                            "help": "Do not run Warp: only write again the output STAR files from the results that are already in the job folder. Use it on a job that finished the processing but failed to write its outputs."
+                        },
+                        {
+                            "name": "launcher_warp",
+                            "label": "WARP",
+                            "paramClass": "StringParam",
+                            "help": "Script that sets up the environment and runs Warp. Leave it empty to use the one of the installation (program WARP of the configuration)."
+                        },
+                        {
+                            "name": "launcher_relion_warp_convert",
+                            "label": "RELION-WARP-CONVERT",
+                            "paramClass": "StringParam",
+                            "help": "Script that sets up the environment and runs relion-warp-convert, which is only used with an M population. Leave it empty to use the one of the installation (program RELION_WARP_CONVERT of the configuration or, if it is not defined, the launcher of Miss-Alignment)."
+                        }
+                    ]
+                }
+            ]
+        }
+    ]
+}
