@@ -84,7 +84,8 @@ export EMWRAP_CONFIG=$(cat <<EOF
         },
         "CRYOCARE": {"launcher": "$SCRIPTS/cryocare_launcher.sh"},
         "DENOISET": {"launcher": "$SCRIPTS/denoiset_launcher.sh"},
-        "MISSALIGNMENT": {"launcher": "$SCRIPTS/missalignment.sh"}
+        "MISSALIGNMENT": {"launcher": "$SCRIPTS/missalignment.sh"},
+        "RELION_WARP_CONVERT": {"launcher": "$SCRIPTS/relion_warp_convert.sh"}
     }
 }
 EOF
