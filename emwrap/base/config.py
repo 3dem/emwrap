@@ -14,6 +14,7 @@
 # *
 # **************************************************************************
 
+import filecmp
 import os
 import re
 import json
@@ -1058,47 +1059,87 @@ class ProcessingConfig:
              'details': 'Scripts folder of the installation.'},
         ]
 
-    @classmethod
-    def _file_rows(cls, layer, jobs):
-        """ Rows of the files of a layer (the 'files' section of
-        get_config_view): the forms and the workflows of the built-in or the
-        site folders, and for the effective layer the ones used (a site file
-        overrides the built-in one with the same name). Same keys as the
-        rows of _view_rows (find is None), plus kind ('form' or 'workflow'),
-        category (the layer of the file) and workflow_id. jobs: the merged
-        jobs (None if the config does not load), a form needs its job. """
-        folders = {BUILTIN: {'form': cls.get_forms_dir(),
-                             'workflow': cls.get_workflows_dir()},
-                   SITE: {'form': cls.get_site_forms_dir(),
-                          'workflow': cls.get_site_workflows_dir()}}
-        layers = [BUILTIN, SITE] if layer == 'effective' else [layer]
-        found = {}
-        for category in layers:
-            for kind in ('form', 'workflow'):
-                folder = folders[category][kind]
-                if not folder or not os.path.isdir(folder):
-                    continue
-                for fn in sorted(f for f in os.listdir(folder) if f.endswith('.json')):
-                    key = (kind, fn)
-                    origin = category
-                    if category == SITE and os.path.exists(
-                            os.path.join(folders[BUILTIN][kind], fn)):
-                        origin = 'builtin+site'
-                    found[key] = (category, origin, os.path.join(folder, fn))
+    FILE_KINDS = ('form', 'workflow', 'script')
 
+    @classmethod
+    def _file_folders(cls):
+        """ Folders of the files of each layer and kind (see _file_rows). """
+        return {(BUILTIN, 'form'): cls.get_forms_dir(),
+                (BUILTIN, 'workflow'): cls.get_workflows_dir(),
+                (BUILTIN, 'script'): os.path.join(cls.get_config_dir(), 'scripts'),
+                (SITE, 'form'): cls.get_site_forms_dir(),
+                (SITE, 'workflow'): cls.get_site_workflows_dir(),
+                (SITE, 'script'): cls.get_site_scripts_dir()}
+
+    @staticmethod
+    def _list_files(folder, kind):
+        if not folder or not os.path.isdir(folder):
+            return []
+        return sorted(f for f in os.listdir(folder)
+                      if not f.startswith('.')
+                      and os.path.isfile(os.path.join(folder, f))
+                      and (kind == 'script' or f.endswith('.json')))
+
+    @staticmethod
+    def _script_users(name, merged):
+        """ Config entries that use the script name (its path is in their
+        values): 'programs: WARP', 'queues: lsf'... """
+        pattern = re.compile('/' + re.escape(name) + r'(?![\w.-])')
+        users = []
+        for section in ('programs', 'jobs'):
+            for key, conf in (merged.get(section) or {}).items():
+                if conf and pattern.search(json.dumps(conf)):
+                    users.append(f'{section}: {key}')
+        for queue in merged.get('queues') or []:
+            if pattern.search(json.dumps(queue)):
+                users.append(f"queues: {queue.get('name')}")
+        return users
+
+    @classmethod
+    def _file_rows(cls, layer, merged):
+        """ Rows of the files of a layer (the 'files' section of
+        get_config_view): the forms, workflows and scripts of the built-in
+        or the site folders. For the effective layer, the ones used: a site
+        form or workflow overrides the built-in one with the same name, and
+        the scripts are the site ones (the built-in ones are templates to
+        copy there). Same keys as the rows of _view_rows (find is None),
+        plus kind ('form', 'workflow' or 'script'), category (the layer of
+        the file) and workflow_id. merged: the merged config (None if it
+        does not load), a form needs its job and a script shows the
+        entries that use it. """
+        folders = cls._file_folders()
+        found = {}
+        for kind in cls.FILE_KINDS:
+            if layer != 'effective':
+                layers = [layer]
+            else:
+                layers = [SITE] if kind == 'script' else [BUILTIN, SITE]
+            for category in layers:
+                folder = folders[(category, kind)]
+                for fn in cls._list_files(folder, kind):
+                    origin = category
+                    if (kind != 'script' and category == SITE and os.path.exists(
+                            os.path.join(folders[(BUILTIN, kind)], fn))):
+                        origin = 'builtin+site'
+                    found[(kind, fn)] = (category, origin, os.path.join(folder, fn))
+
+        jobs = None if merged is None else (merged.get('jobs') or {})
         rows = []
         for (kind, fn), (category, origin, path) in sorted(found.items()):
-            name = fn[:-5]
             row = {'name': fn, 'value': path, 'details': '', 'flags': [kind],
                    'origin': origin, 'status': 'ok', 'status_label': 'OK',
                    'find': None, 'kind': kind, 'category': category,
-                   'workflow_id': name if kind == 'workflow' else None}
+                   'workflow_id': fn[:-5] if kind == 'workflow' else None}
+            rows.append(row)
+            if kind == 'script':
+                cls._script_row(row, folders, merged)
+                continue
             try:
                 data = _load_json(path)
             except Exception as e:
                 row.update(status='error', status_label='Invalid JSON', details=str(e))
-                rows.append(row)
                 continue
+            name = fn[:-5]
             if kind == 'workflow':
                 row['details'] = data.get('title') or data.get('name', '')
             elif jobs is not None and name not in jobs:
@@ -1111,28 +1152,50 @@ class ProcessingConfig:
                                details=f"No job with id {name}")
             else:
                 row['details'] = f"Form of the job {name}"
-            rows.append(row)
         return rows
+
+    @classmethod
+    def _script_row(cls, row, folders, merged):
+        """ Details of a script row: a built-in template (copied to the
+        site or not) or a site script (from a template, changed, not
+        executable, the config entries that use it). """
+        fn, path = row['name'], row['value']
+        site_dir = folders[(SITE, 'script')]
+        if row['category'] == BUILTIN:
+            copy = fn[:-len('.template')] if fn.endswith('.template') else fn
+            if site_dir and os.path.exists(os.path.join(site_dir, copy)):
+                row['details'] = f"Template, copied to the site scripts as {copy}"
+            else:
+                row.update(status='unused', status_label='Not copied',
+                           details=f"Template of {copy}, not in the site scripts")
+            return
+        template = os.path.join(folders[(BUILTIN, 'script')], fn + '.template')
+        if os.path.exists(template):
+            same = filecmp.cmp(template, path, shallow=False)
+            row['flags'].append('template' if same else 'changed')
+        users = cls._script_users(fn, merged) if merged else []
+        row['details'] = ('Used by ' + ', '.join(users) if users else
+                          'Not referenced in the config')
+        if fn.endswith('.sh') and not os.access(path, os.X_OK):
+            row.update(status='warning', status_label='Not executable')
 
     @classmethod
     def read_layer_file(cls, kind, category, name):
         """ Text of a file listed in the 'files' section of get_config_view:
-        kind ('form' or 'workflow'), category (builtin or site) and name
-        (the file name, e.g. emw-import-ts.json). Only files of those
-        folders are read. Returns {'path', 'text'}. """
-        folders = {(BUILTIN, 'form'): cls.get_forms_dir(),
-                   (BUILTIN, 'workflow'): cls.get_workflows_dir(),
-                   (SITE, 'form'): cls.get_site_forms_dir(),
-                   (SITE, 'workflow'): cls.get_site_workflows_dir()}
-        folder = folders.get((category, kind))
+        kind ('form', 'workflow' or 'script'), category (builtin or site)
+        and name (the file name, e.g. emw-import-ts.json). Only files of
+        those folders are read. Returns {'path', 'text'}. """
+        folder = cls._file_folders().get((category, kind))
         if not folder:
             raise Exception(f"No {category} folder for {kind} files")
         name = str(name or '')
-        if (not name.endswith('.json') or name != os.path.basename(name)
-                or name.startswith('.')):
+        if (name != os.path.basename(name) or name.startswith('.')
+                or (kind != 'script' and not name.endswith('.json'))):
             raise Exception(f"Invalid file name: {name}")
         path = os.path.join(folder, name)
-        with open(path) as f:
+        if os.path.getsize(path) > 2 * 1024 * 1024:
+            raise Exception(f"File too large to show: {path}")
+        with open(path, errors='replace') as f:
             return {'path': path, 'text': f.read()}
 
     @classmethod
@@ -1142,7 +1205,8 @@ class ProcessingConfig:
         and 'layers': effective (merged), builtin and site, each with id,
         file, text (the JSON as written, the merged one for effective),
         error (and error_line), inline (legacy EMWRAP_CONFIG) and the rows
-        of each section (see _view_rows), plus 'files' (see _file_rows).
+        of each section (see _view_rows), plus 'files' (see _file_rows:
+        forms, workflows and scripts).
         It does not raise: a site config
         that does not parse gives its error and no effective layer. """
         site_file = cls.get_site_config_file()
@@ -1208,10 +1272,9 @@ class ProcessingConfig:
         builtin['sections'] = cls._view_rows(builtin_conf, BUILTIN, merged, queue_rows)
         site['sections'] = cls._view_rows(site_conf, SITE, merged, queue_rows)
         # The files of each layer: forms and workflows
-        jobs = None if merged is None else (merged.get('jobs') or {})
         for layer, lid in ((effective, 'effective'), (builtin, BUILTIN), (site, SITE)):
             try:
-                rows = [] if layer['error'] and lid == 'effective' else cls._file_rows(lid, jobs)
+                rows = [] if layer['error'] and lid == 'effective' else cls._file_rows(lid, merged)
             except Exception as e:
                 rows = [{'name': 'files', 'value': '', 'details': str(e), 'flags': [],
                          'origin': lid, 'status': 'error', 'status_label': 'Error',

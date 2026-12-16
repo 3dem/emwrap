@@ -298,5 +298,50 @@ class TestConfigLayers(unittest.TestCase):
         self.assertEqual(view['environment'][0]['status_label'], 'Legacy')
 
 
+    def test_config_view_scripts(self):
+        """ The scripts of each layer in the 'files' section: the built-in
+        templates, the site scripts (from a template or changed, used by
+        which entries, executable) and only the site ones for effective. """
+        scripts = os.path.join(self.site, 'scripts')
+        templates = os.path.join(ProcessingConfig.get_config_dir(), 'scripts')
+        launcher = os.path.join(scripts, 'aretomo2.sh')
+        self._write(launcher, open(os.path.join(templates, 'aretomo2.sh.template')).read())
+        os.chmod(launcher, 0o755)
+        self._write(os.path.join(scripts, 'ctffind5.sh'), '#!/bin/bash\necho changed\n')
+        self._write(os.path.join(scripts, 'helper.txt'), 'x')
+        self._write(self.site_file, {
+            'programs': {'ARETOMO2': {'launcher': '${SITE_SCRIPTS}/aretomo2.sh'}}})
+
+        def scripts_of(layer):
+            return {r['name']: r for r in layer['sections']['files'] if r['kind'] == 'script'}
+
+        effective, builtin, site = ProcessingConfig.get_config_view()['layers']
+        used = scripts_of(effective)
+        self.assertEqual(set(used), {'aretomo2.sh', 'ctffind5.sh', 'helper.txt'})
+        self.assertEqual(scripts_of(site).keys(), used.keys())
+        are = used['aretomo2.sh']
+        self.assertEqual((are['category'], are['origin'], are['status']), ('site', 'site', 'ok'))
+        self.assertIn('template', are['flags'])
+        self.assertEqual(are['details'], 'Used by programs: ARETOMO2')
+        ctf = used['ctffind5.sh']
+        self.assertIn('changed', ctf['flags'])
+        self.assertEqual((ctf['status'], ctf['status_label']), ('warning', 'Not executable'))
+        self.assertEqual(used['helper.txt']['details'], 'Not referenced in the config')
+
+        tpl = scripts_of(builtin)
+        self.assertEqual(tpl['aretomo2.sh.template']['status'], 'ok')
+        self.assertIn('copied to the site scripts', tpl['aretomo2.sh.template']['details'])
+        self.assertEqual(tpl['aretomo3.sh.template']['status_label'], 'Not copied')
+
+        # Reading them: only from those folders
+        read = ProcessingConfig.read_layer_file
+        self.assertIn('changed', read('script', 'site', 'ctffind5.sh')['text'])
+        self.assertTrue(read('script', 'builtin', 'aretomo2.sh.template')['text'])
+        for name in ('../emwrap_config.json', '.hidden', ''):
+            with self.assertRaises(Exception):
+                read('script', 'site', name)
+        with self.assertRaisesRegex(Exception, 'Invalid file name'):
+            read('form', 'site', 'ctffind5.sh')
+
 if __name__ == '__main__':
     unittest.main()
