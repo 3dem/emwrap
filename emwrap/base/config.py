@@ -1195,8 +1195,11 @@ class ProcessingConfig:
         path = os.path.join(folder, name)
         if os.path.getsize(path) > 2 * 1024 * 1024:
             raise Exception(f"File too large to show: {path}")
+        from .config_edit import SiteConfigEditor, file_sig
         with open(path, errors='replace') as f:
-            return {'path': path, 'text': f.read()}
+            return {'path': path, 'text': f.read(), 'sig': file_sig(path),
+                    'has_backup': (category == SITE
+                                   and SiteConfigEditor.has_backup(path))}
 
     @classmethod
     def get_config_view(cls):
@@ -1280,6 +1283,22 @@ class ProcessingConfig:
                          'origin': lid, 'status': 'error', 'status_label': 'Error',
                          'find': None, 'kind': None, 'category': lid, 'workflow_id': None}]
             layer['sections']['files'] = rows
+
+        # What the editor needs (EMhub, admins): the signature of the site
+        # file to save it back, and the site scripts used by each entry
+        from .config_edit import SiteConfigEditor, file_sig
+        site['sig'] = file_sig(site_file) if site_file else None
+        site['has_backup'] = SiteConfigEditor.has_backup(site_file)
+        if merged is not None:
+            uses = {}
+            folder = cls.get_site_scripts_dir()
+            for fn in cls._list_files(folder, 'script'):
+                for user in cls._script_users(fn, merged):
+                    uses.setdefault(user, []).append(fn)
+            for layer in (effective, site):
+                for section in ('programs', 'jobs', 'queues'):
+                    for row in layer['sections'].get(section, []):
+                        row['scripts'] = uses.get(f"{section}: {row['name']}", [])
         site['unresolved'] = sorted(cls._unresolved) if merged is not None else []
 
         return {'environment': environment,
