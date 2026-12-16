@@ -24,7 +24,7 @@ import argparse
 import runpy
 import subprocess
 
-from emtools.utils import Color
+from emtools.utils import Color, Path
 
 from emwrap.base import ProcessingConfig
 from emwrap.base.config import CONFIG_FILE_NAME
@@ -175,13 +175,48 @@ class EMhubTomo:
                   f"(new name of the command)")
 
     @classmethod
+    def _complete_site_config(cls, site_file, template_file):
+        """ Programs and queues belong to the site config (jobs and packages
+        are built in): add to an existing site file what it is missing from
+        the template -- the programs it does not define (e.g. new ones of a
+        release) and the queues when it has none. Nothing it already has is
+        changed. A file that does not parse is left alone. """
+        try:
+            with open(site_file) as f:
+                site = json.load(f)
+            with open(template_file) as f:
+                template = json.load(f)
+        except Exception as e:
+            print(f"    {Color.red('NOT CHECKED')}      {CONFIG_FILE_NAME}: {e}")
+            return
+
+        added = []
+        programs = site.get('programs')
+        if not isinstance(programs, dict):
+            programs = site['programs'] = {}
+        for name, conf in (template.get('programs') or {}).items():
+            if name not in programs:
+                programs[name] = conf
+                added.append(f'program {name}')
+        if 'queues' not in site and template.get('queues'):
+            site['queues'] = template['queues']
+            added.append('queues')
+
+        if added:
+            Path.writeJsonAtomic(site_file, site)
+            print(f"    {Color.green('ADDED')}            {CONFIG_FILE_NAME}: "
+                  f"{', '.join(added)}")
+
+    @classmethod
     def _update_config(cls):
         """ Set up the local configuration files and 'scripts' folder from
         the templates shipped with the code -- existing files are never
         overwritten:
           - copy 'emwrap.bashrc' and the site config 'emwrap_config.json'
             into the installation folder (not the site config while
-            EMWRAP_CONFIG is an inline JSON, see below)
+            EMWRAP_CONFIG is an inline JSON, see below); an existing site
+            config gets the programs it does not define and the queues
+            when it has none (see _complete_site_config)
           - create its 'forms' and 'workflows' folders (site forms and
             workflows) and its 'scripts' folder, copying into it any
             missing script template
@@ -208,6 +243,7 @@ class EMhubTomo:
         # emwrap.bashrc would not use the site config template: it is not
         # copied, so the inline JSON can be exported there instead
         site_file = os.path.join(home_dir, CONFIG_FILE_NAME)
+        site_existed = os.path.exists(site_file)
         skip = {}
         if ProcessingConfig.is_inline_config():
             skip[CONFIG_FILE_NAME] = "EMWRAP_CONFIG is an inline JSON (deprecated)"
@@ -222,9 +258,14 @@ class EMhubTomo:
                   f"      export EMWRAP_CONFIG=$ROOT/{CONFIG_FILE_NAME}\n")
 
         site_dir = ProcessingConfig.get_site_dir()
-        if site_dir and os.path.realpath(site_dir) != os.path.realpath(home_dir):
+        other_site = bool(site_dir) and (os.path.realpath(site_dir) !=
+                                         os.path.realpath(home_dir))
+        if other_site:
             print(f"    Site config folder (EMWRAP_CONFIG): {Color.bold(site_dir)}, "
                   f"not the installation folder; its folders are not changed.")
+        elif site_existed and not skip:
+            cls._complete_site_config(
+                site_file, os.path.join(config_dir, f'{CONFIG_FILE_NAME}.template'))
         for name in ('forms', 'workflows'):
             folder = os.path.join(home_dir, name)
             if not os.path.isdir(folder):

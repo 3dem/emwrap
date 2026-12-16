@@ -83,12 +83,55 @@ class TestConfigTemplates(unittest.TestCase):
                                     for row in ProcessingConfig.get_queue_rows()
                                     for c in row['checks'] if c['key'] == 'template'))
 
-            # Existing files are not overwritten
+            # An existing site file is not overwritten: only the programs it
+            # does not define (e.g. new in a release) and the queues when it
+            # has none are added from the template
             with open(site_file, 'w') as f:
-                f.write('{}')
-            self._update_config(home, {'EMH_HOME': home})
+                json.dump({'programs': {'WARP': {'launcher': '/my/warp.sh'}},
+                           'scratch': '/tmp'}, f)
+            out = self._update_config(home, {'EMH_HOME': home})
             with open(site_file) as f:
-                self.assertEqual(f.read(), '{}')
+                site = json.load(f)
+            template = json.loads(self._site_template())
+            self.assertEqual(site['programs']['WARP'], {'launcher': '/my/warp.sh'})
+            self.assertEqual(set(site['programs']), set(template['programs']))
+            self.assertEqual(site['queues'], template['queues'])
+            self.assertEqual(site['scratch'], '/tmp')
+            self.assertNotIn('jobs', site)
+            self.assertIn('ADDED', out)
+
+            # Its own queues are kept; nothing to add, the file is unchanged
+            site['queues'] = [{'name': 'None'}]
+            with open(site_file, 'w') as f:
+                json.dump(site, f)
+            with open(site_file) as f:
+                before = f.read()
+            out = self._update_config(home, {'EMH_HOME': home})
+            with open(site_file) as f:
+                self.assertEqual(f.read(), before)
+            self.assertNotIn('ADDED', out)
+
+            # A site file that does not parse is left alone
+            with open(site_file, 'w') as f:
+                f.write('{"programs": ')
+            out = self._update_config(home, {'EMH_HOME': home})
+            with open(site_file) as f:
+                self.assertEqual(f.read(), '{"programs": ')
+            self.assertIn('NOT CHECKED', out)
+
+    def test_layers_defaults(self):
+        """ Programs and queues are site config (the template), jobs and
+        packages are built in (less likely to change). """
+        template = json.loads(self._site_template())
+        self.assertTrue(template['programs'])
+        self.assertTrue(template['queues'])
+        self.assertNotIn('jobs', template)
+        self.assertNotIn('packages', template)
+        builtin = ProcessingConfig.get_builtin_config()
+        self.assertTrue(builtin['jobs'])
+        self.assertTrue(builtin['packages'])
+        self.assertNotIn('programs', builtin)
+        self.assertNotIn('queues', builtin)
 
     def test_update_config_inline(self):
         """ With an inline EMWRAP_CONFIG the site template is not copied,
