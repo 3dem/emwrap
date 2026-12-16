@@ -194,7 +194,7 @@ class OTF(FolderManager):
             f.write(f'# SESSION_ID = {session["id"]}\n')
             f.write(f'# WORKFLOW = {workflowFile} ({source})\n\n')
             f.write('# Run the OTF (jobs are launched when their inputs are ready):\n')
-            f.write('emh-tomo --launch emwrap.mix.otf --run\n\n')
+            f.write('emh --launch emwrap.mix.otf --run\n\n')
             f.write('# or run the jobs one by one:\n')
             for jobId in jobIds.values():
                 f.write(f'emw --run {jobId}\n')
@@ -706,7 +706,7 @@ class SpaOTF(OTF):
         - emw-preprocessing: MotionCor, ctffind, crYOLO and extraction in batches
         - emw-rln2d: Relion 2D classification in batches
     Jobs are run through the ProjectManager, so they are launched with the
-    central emwrap launcher (emh-tomo --launch) and use the programs
+    central emwrap launcher (emh --launch) and use the programs
     defined in EMWRAP_CONFIG['programs'].
 
     Settings (from the workflow or microscope config):

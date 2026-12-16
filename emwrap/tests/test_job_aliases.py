@@ -9,7 +9,7 @@
 # *
 # **************************************************************************
 
-""" Job types merged into another one (ProcessingConfig._job_aliases): the
+""" Job types merged into another one ('job_aliases' of emwrap_config.json): the
 jobs saved with the old type keep it and are handled as jobs of the new type,
 and new jobs are only created with the new type (no datasets, GPUs or cluster
 needed):
@@ -59,7 +59,7 @@ class TestJobAliases(unittest.TestCase):
         """ An old type is not a job any more, the type it points to is. """
         jobs = ProcessingConfig.get_jobs()
         forms = ProcessingConfig.get_forms_dir()
-        for old, new in ProcessingConfig._job_aliases.items():
+        for old, new in ProcessingConfig.get_job_aliases().items():
             self.assertNotIn(old, jobs)
             self.assertIn(new, jobs)
             self.assertFalse(os.path.exists(os.path.join(forms, f'{old}.json')))

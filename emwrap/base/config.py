@@ -15,17 +15,15 @@
 # **************************************************************************
 
 import os
+import re
 import json
-import shutil
-import sys
-from pprint import pprint
 
-from emtools.utils import Pretty, Color
+from emtools.utils import Pretty, Color, Path
 
 # Location of this file: <code_root>/emwrap/base/config.py
-# Forms and workflows now ship with the code itself (no longer configurable
-# via EMWRAP_CONFIG), so their default directories are resolved relative to
-# it: <code_root>/config/forms and <code_root>/config/workflows.
+# The built-in configuration ships with the code, in <code_root>/config:
+# emwrap_config.json (jobs and packages), forms, workflows and the scripts
+# templates. It is never written by the code.
 _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 _CODE_DIR = os.path.dirname(os.path.dirname(_BASE_DIR))
 _DEFAULT_CONFIG_DIR = os.path.join(_CODE_DIR, 'config')
@@ -35,284 +33,322 @@ _DEFAULT_WORKFLOWS_DIR = os.path.join(_DEFAULT_CONFIG_DIR, 'workflows')
 # offered to users: get_workflows() does not list them
 _INTERNAL_WORKFLOWS_DIR = os.path.join(_DEFAULT_WORKFLOWS_DIR, 'internal')
 _DEFAULT_SCRIPTS_TEMPLATES_DIR = os.path.join(_DEFAULT_CONFIG_DIR, 'scripts')
+# Name of the config file, the same in the built-in and site folders
+CONFIG_FILE_NAME = 'emwrap_config.json'
+_BUILTIN_CONFIG_FILE = os.path.join(_DEFAULT_CONFIG_DIR, CONFIG_FILE_NAME)
+
+BUILTIN = 'builtin'
+SITE = 'site'
+
+# $NAME or ${NAME} (not $1 or other shell positional/special parameters)
+_VAR_RE = re.compile(r'\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))')
+
+
+def _load_json(path):
+    """ Load a JSON file, raising an error with the file, line and column
+    when it does not parse (no fallback to other versions of the file).
+    The config files are written atomically (Path.writeJsonAtomic), so
+    there is no need for Path.readConsistent, which would retry (and wait)
+    on every read of a broken file. """
+    with open(path) as f:
+        try:
+            return json.load(f)
+        except json.JSONDecodeError as e:
+            raise Exception(f"Invalid JSON in {path}: {e}")
 
 
 class ProcessingConfig:
-    # Default prefix for running emwrap job modules (see emh-tomo --launch).
-    DEFAULT_EMWRAP_LAUNCHER = 'emh-tomo --launch'
+    """ EMwrap configuration, from two layers with the same format
+    (emwrap_config.json):
 
+    - builtin: <code_root>/config/emwrap_config.json (jobs and packages),
+      plus the forms and workflows folders next to it.
+    - site: the file in the EMWRAP_CONFIG environment variable (queues,
+      programs, settings and extra or overridden jobs), plus the 'forms'
+      and 'workflows' folders next to it. EMWRAP_CONFIG can still be an
+      inline JSON (deprecated): then there is no site folder.
+
+    The site file is reloaded when it changes (no restart needed), see
+    _get_config(). The merge rules are in _merge().
+    """
+    # Default prefix for running emwrap job modules (see emh --launch).
+    DEFAULT_EMWRAP_LAUNCHER = 'emh --launch'
+    # {gpu_line} of a queue template without its own 'gpu_line' (LSF; plus
+    # '#BSUB -R <gpu_type>' when a GPU type is chosen)
+    DEFAULT_GPU_LINE = '#BSUB -gpu "num={gpus}/host:mode=shared{mig}"'
+
+    # Site layer: the config loaded from EMWRAP_CONFIG (variables expanded).
+    # Tests can patch it with a dict, which is then used as it is.
     _config = None
-    _forms_dict = {}
-    # AVAILABLE JOBS in EMWRAP
-    _jobs = {
-        "emw-import-ts": {
-            "launcher": "emwrap.base.import_ts",
-            "label": "EMwrap Import TS",
-            "output": "EMwrap"
-        },
-        "emw-subset-ts": {
-            "launcher": "emwrap.base.subset_ts",
-            "label": "EMwrap Subset TS",
-            "output": "EMwrap"
-        },
-        "emw-subset-particles": {
-            "launcher": "emwrap.base.subset_particles",
-            "label": "EMwrap Subset Particles",
-            "output": "EMwrap"
-        },
-        "emw-tilt-analyze": {
-            "launcher": "emwrap.base.tilt_analyze",
-            "label": "EMwrap Tilt Analyze",
-            "output": "EMwrap"
-        },
-        "emw-tilt-curation": {
-            "launcher": "emwrap.base.tilt_curation",
-            "label": "EMwrap Tilt Curation",
-            "output": "EMwrap"
-        },
-        "emw-subset-classes": {
-            "launcher": "emwrap.base.subset_classes",
-            "label": "EMwrap Subset Classes",
-            "output": "EMwrap"
-        },
-        "emw-merge-sets": {
-            "launcher": "emwrap.base.merge_sets",
-            "label": "EMwrap Merge Sets",
-            "output": "EMwrap"
-        },
-        "emw-coordinates-compare": {
-            "launcher": "emwrap.base.coordinates_compare",
-            "label": "EMwrap Coordinates Compare",
-            "output": "EMwrap"
-        },
-        "emw-apply-mask": {
-            "launcher": "emwrap.base.apply_mask",
-            "label": "EMwrap Apply Mask",
-            "output": "EMwrap"
-        },
-        "emw-maskseg": {
-            "launcher": "emwrap.maskseg.maskseg",
-            "label": "EMwrap Mask Segmentation",
-            "output": "EMwrap"
-        },
-        "emw-mask-draw": {
-            "launcher": "emwrap.base.mask_draw",
-            "label": "EMwrap Mask Draw",
-            "output": "EMwrap"
-        },
-        "emw-manual-pick": {
-            "launcher": "emwrap.base.manual_pick",
-            "label": "EMwrap Manual Picking",
-            "output": "ManualPick"
-        },
-        "emw-geometry-mask": {
-            "launcher": "emwrap.base.geometry_mask",
-            "label": "EMwrap Geometry Mask",
-            "output": "GeometryMask"
-        },
-        "emw-align-volumes": {
-            "launcher": "emwrap.base.align_volumes",
-            "label": "EMwrap Align Volumes",
-            "output": "EMwrap"
-        },
-        "emw-warp-mctf": {
-            "launcher": "emwrap.warp.warp_mctf",
-            "label": "Warp Motion and CTF",
-            "output": "WarpMctf"
-        },
-        "emw-warp-tsalign": {
-            "launcher": "emwrap.warp.warp_tsalign",
-            "label": "Warp Tilt Series Alignment",
-            "output": "WarpTsAlign"
-        },
-        "emw-missalignment": {
-            "launcher": "emwrap.missalignment.miss_alignment",
-            "label": "MissAlignment",
-            "output": "MissAlignment"
-        },
-        "emw-warp-reconstruct": {
-            "launcher": "emwrap.warp.warp_reconstruct",
-            "label": "Warp Reconstruction",
-            "output": "WarpReconstruct"
-        },
-        "emw-warp-otf": {
-            "launcher": "emwrap.warp.warp_otf",
-            "label": "Warp OTF Preprocessing",
-            "output": "WarpOtf"
-        }, 
-        "emw-pytom-create_template": {
-            "launcher": "emwrap.pytom.pytom_create_template",
-            "label": "PyTom Create Template",
-            "output": "PyTom"
-        },
-        "emw-pytom": {
-            "launcher": "emwrap.pytom.pytom_pipeline",
-            "label": "PyTom Template Matching",
-            "output": "PyTom"
-        },
-        "emw-pytme": {
-            "launcher": "emwrap.pytme.pytme_pipeline",
-            "label": "pyTME Template Matching",
-            "output": "PyTME"
-        },
-        "emw-warp-export_particles": {
-            "launcher": "emwrap.warp.warp_export_particles",
-            "label": "Warp Export Particles",
-            "output": "WarpExportParticles"
-        },
-        "emw-relion-symmetrize_volume": {"launcher": "emwrap.relion.symmetrize_volume"},
-        "emw-relion-mask_create": {"launcher": "emwrap.relion.mask_create"},
-        "emw-relion-transform_volume": {
-            "launcher": "emwrap.relion.transform_volume",
-            "label": "Relion Transform Volume",
-            "output": "TransformVolume"
-        },
-        "emw-warp-mtools_create": {
-            "launcher": "emwrap.warp.warp_mtools_create",
-            "label": "Warp M Create Population",
-            "output": "WarpMCreatePopulation"
-        },
-        "emw-warp-mtools_add_species": {
-            "launcher": "emwrap.warp.warp_mtools_add_species",
-            "label": "Warp M Add Species",
-            "output": "WarpMAddSpecies"
-        },
-        "emw-warp-mcore": {
-            "launcher": "emwrap.warp.warp_mcore",
-            "label": "Warp MCore Refine",
-            "output": "WarpMCore"
-        },
-        "emw-warp-estimate_weights": {
-            "launcher": "emwrap.warp.warp_estimate_weights",
-            "label": "Warp Estimate Weights",
-            "output": "WarpEstimateWeights"
-        },
-        "emw-warp-mtools_resample": {
-            "launcher": "emwrap.warp.warp_mtools_resample",
-            "label": "Warp M Resample",
-            "output": "WarpMResample"
-        },
-        "emw-warp-mtools_subset": {
-            "launcher": "emwrap.warp.warp_mtools_subset",
-            "label": "Warp M Subset Species",
-            "output": "WarpMSubset"
-        },
-        "relion.motioncorr.tomo": {
-            "launcher": "emwrap.relion.native",
-            "label": "Relion Motion Correction",
-            "output": "TiltSeries"
-        },
-        "relion.ctffind.tomo": {
-            "launcher": "emwrap.relion.native",
-            "label": "Relion CTF Estimation",
-            "output": "TiltSeries"
-        },
-        "relion.reconstructtomograms": {
-            "launcher": "emwrap.relion.native",
-            "label": "Relion Reconstruct Tomograms",
-            "output": "Tomograms"
-        },
-        "relion.pseudosubtomo": {
-            "launcher": "emwrap.relion.native",
-            "label": "Relion Extract Subtomograms",
-            "output": "Extract",
-            "tomo": True
-        },
-        "relion.reconstructparticletomo": {
-            "launcher": "emwrap.relion.native",
-            "label": "Relion Tomo Reconstruct Particles",
-            "output": "Reconstruct",
-            "tomo": True
-        },
-        "relion.initialmodel.tomo": {
-            "launcher": "emwrap.relion.native",
-            "label": "Relion Tomo Initial Volume",
-            "output": "InitialModel",
-            "tomo": True
-        },
-        "relion.class3d.tomo": {
-            "launcher": "emwrap.relion.native",
-            "label": "Relion Tomo 3D Classification",
-            "output": "Class3D",
-            "tomo": True
-        },
-        "relion.refine3d.tomo": {
-            "launcher": "emwrap.relion.native",
-            "label": "Relion Tomo Refine",
-            "output": "Refine3D",
-            "tomo": True
-        },
-        "emw-aretomo3": { 
-            "launcher": "emwrap.aretomo.aretomo3_pipeline",
-            "label": "Aretomo3",
-            "output": "Aretomo3"
-        },
-        "emw-aretomo3-align": {
-            "launcher": "emwrap.aretomo.aretomo3_align",
-            "label": "Aretomo3 Align",
-            "output": "Aretomo3Align"
-        },
-        "emw-aretomo3-reconstruct": {
-            "launcher": "emwrap.aretomo.aretomo3_reconstruct",
-            "label": "Aretomo3 Reconstruct",
-            "output": "Aretomo3Reconstruct"
-        },
-        "emw-denoiset": {
-            "launcher": "emwrap.aretomo.denoiset",
-            "label": "DenoisET",
-            "output": "DenoisET"
-        }
-    }
+    _config_loaded = None  # the dict loaded from EMWRAP_CONFIG
+    _config_sig = None  # signature of the site file (or 'inline')
+    _builtin = None
+    _builtin_sig = None
+    _merged = None
+    _merged_key = None
+    _origins = {}
+    _unresolved = set()
 
-    # AVAILABLE SINGLE-PARTICLE (SPA) JOBS, kept apart from the tomography ones.
-    # They are used by the SPA OTF workflow (see config/workflows/internal/spa-otf.json)
-    _spa_jobs = {
-        "emw-import-movies": {
-            "launcher": "emwrap.base.import_movies",
-            "label": "Import Movies",
-            "output": "Import"
-        },
-        "emw-preprocessing": {
-            "launcher": "emwrap.mix.preprocessing_pipeline",
-            "label": "SPA Preprocessing",
-            "output": "Preprocess"
-        },
-        "emw-rln2d": {
-            "launcher": "emwrap.relion.classify2d_pipeline",
-            "label": "Relion 2D Classification (batches)",
-            "output": "Class2D"
-        }
-    }
+    # ------------------- Layers loading and merging ---------------------
+    @classmethod
+    def get_site_config_file(cls):
+        """ Path of the site config file (EMWRAP_CONFIG), None if the
+        variable is not set or contains an inline JSON. """
+        value = os.environ.get('EMWRAP_CONFIG', '').strip()
+        if not value or value.startswith('{'):
+            return None
+        return os.path.abspath(os.path.expanduser(value))
 
-    # JOB TYPES MERGED INTO ANOTHER ONE: {old type: type that replaces it}.
-    # The jobs saved with the old type keep it and their folder, and are
-    # handled as jobs of the new type (label, form and launcher). The old
-    # type is not offered any more: new jobs are created with the new one.
-    _job_aliases = {
-        "emw-warp-ctfrec": "emw-warp-reconstruct"
-    }
+    @classmethod
+    def is_inline_config(cls):
+        """ True if EMWRAP_CONFIG contains an inline JSON (deprecated). """
+        return os.environ.get('EMWRAP_CONFIG', '').strip().startswith('{')
 
-    # PACKAGES to group the jobs depending on their prefixes
-    _packages = [
-        { "name": "emwrap"},
-        { "name": "warp", "prefixes": ["emw-warp"] },
-        { "name": "relion", "prefixes": ["emw-relion", "relion."] },
-        { "name": "pytom", "prefixes": ["emw-pytom"] },
-        { "name": "pytme", "prefixes": ["emw-pytme"] },
-        { "name": "aretomo", "prefixes": ["emw-aretomo", "emw-denoiset"] },
-        { "name": "spa", "prefixes": ["emw-import-movies", "emw-preprocessing", "emw-rln2d"] }
-    ]
+    @classmethod
+    def get_site_dir(cls):
+        """ Site config folder: the folder of the site config file. None
+        without a site file (inline or unset EMWRAP_CONFIG). """
+        if site_file := cls.get_site_config_file():
+            return os.path.dirname(site_file)
+        return None
+
+    @classmethod
+    def _site_subdir(cls, name):
+        site_dir = cls.get_site_dir()
+        return os.path.join(site_dir, name) if site_dir else None
+
+    @classmethod
+    def get_site_forms_dir(cls):
+        return cls._site_subdir('forms')
+
+    @classmethod
+    def get_site_workflows_dir(cls):
+        return cls._site_subdir('workflows')
+
+    @classmethod
+    def get_site_scripts_dir(cls):
+        return cls._site_subdir('scripts')
+
+    @classmethod
+    def _expand(cls, value, variables):
+        """ Expand $VAR and ${VAR} in the strings of value, from variables
+        (e.g. CONFIG_DIR) or the environment. Unknown ones are left as they
+        are and recorded in cls._unresolved. """
+        if isinstance(value, dict):
+            return {k: cls._expand(v, variables) for k, v in value.items()}
+        if isinstance(value, list):
+            return [cls._expand(v, variables) for v in value]
+        if isinstance(value, str) and '$' in value:
+            def _repl(m):
+                name = m.group(1) or m.group(2)
+                if name in variables:
+                    return variables[name]
+                if name in os.environ:
+                    return os.environ[name]
+                cls._unresolved.add(name)
+                return m.group(0)
+            return _VAR_RE.sub(_repl, value)
+        return value
+
+    @classmethod
+    def _load_builtin(cls):
+        sig = Path.signature(_BUILTIN_CONFIG_FILE)
+        if cls._builtin is None or sig != cls._builtin_sig:
+            cls._builtin = _load_json(_BUILTIN_CONFIG_FILE)
+            cls._builtin_sig = sig
+        return cls._builtin
+
+    @classmethod
+    def _load_site(cls):
+        """ Return the site config, (re)loading it when EMWRAP_CONFIG or
+        its file changed. A file that does not exist or does not parse
+        raises an error, every time until it is fixed. """
+        if cls._config is not None and cls._config is not cls._config_loaded:
+            return cls._config  # Set from outside (e.g. tests)
+
+        site_file = cls.get_site_config_file()
+        if site_file:
+            # (inode, size, mtime_ns), revalidated with the server on NFS
+            sig = Path.signature(site_file)
+            if sig is None:
+                cls._config = cls._config_loaded = None
+                raise Exception(f"EMWRAP_CONFIG file not found: {site_file}")
+            if cls._config is None or sig != cls._config_sig:
+                cls._config = cls._config_loaded = None
+                cls._unresolved = set()
+                site_dir = os.path.dirname(site_file)
+                variables = {'CONFIG_DIR': site_dir,
+                             'SITE_SCRIPTS': os.path.join(site_dir, 'scripts')}
+                config = cls._expand(_load_json(site_file), variables)
+                cls._config = cls._config_loaded = config
+                cls._config_sig = sig
+        elif cls._config is None or cls._config_sig != 'inline':
+            # Inline JSON (deprecated, already expanded by bash) or unset:
+            # loaded once, changing it needs a restart
+            value = os.environ.get('EMWRAP_CONFIG', '').strip() or '{}'
+            try:
+                config = json.loads(value)
+            except json.JSONDecodeError as e:
+                raise Exception(f"Invalid JSON in EMWRAP_CONFIG: {e}")
+            cls._config = cls._config_loaded = config
+            cls._config_sig = 'inline'
+
+        return cls._config
+
+    @classmethod
+    def _merge(cls, builtin, site):
+        """ Merge the site config into the built-in one:
+        - jobs: per job id, a site entry is merged into the built-in one
+          (e.g. {"visible": false} hides it), null removes it.
+        - packages: by name, 'prefixes' appended.
+        - programs: per name, the site entry replaces the built-in one.
+        - queues and other keys: the site value replaces the built-in one.
+        Also sets cls._origins: {section: {name: 'builtin'|'site'|'builtin+site'}}.
+        """
+        merged = dict(builtin)
+        origins = {}
+
+        def _origin(section, name, layer):
+            sorigins = origins.setdefault(section, {})
+            old = sorigins.get(name)
+            sorigins[name] = layer if not old or old == layer else f'{old}+{layer}'
+
+        for section in ('jobs', 'programs'):
+            for name in builtin.get(section) or {}:
+                _origin(section, name, BUILTIN)
+        for p in builtin.get('packages') or []:
+            _origin('packages', p['name'], BUILTIN)
+
+        for key, value in site.items():
+            if key == 'jobs':
+                jobs = {k: dict(v) for k, v in (builtin.get('jobs') or {}).items()}
+                for name, conf in (value or {}).items():
+                    if conf is None:
+                        jobs.pop(name, None)
+                        origins.get('jobs', {}).pop(name, None)
+                    else:
+                        jobs[name] = {**jobs.get(name, {}), **conf}
+                        _origin('jobs', name, SITE)
+                merged['jobs'] = jobs
+            elif key == 'packages':
+                packages = [dict(p) for p in builtin.get('packages') or []]
+                byName = {p['name']: p for p in packages}
+                for p in value or []:
+                    if old := byName.get(p['name']):
+                        prefixes = old.get('prefixes', []) + p.get('prefixes', [])
+                        old.update(p)
+                        if prefixes:
+                            old['prefixes'] = prefixes
+                    else:
+                        packages.append(dict(p))
+                    _origin('packages', p['name'], SITE)
+                merged['packages'] = packages
+            elif key == 'programs':
+                merged['programs'] = {**(builtin.get('programs') or {}), **(value or {})}
+                for name in value or {}:
+                    _origin('programs', name, SITE)
+            else:
+                merged[key] = value
+
+        for q in merged.get('queues') or []:
+            _origin('queues', q.get('name'), SITE)
+
+        cls._origins = origins
+        return merged
 
     @classmethod
     def _get_config(cls, key='', default=None):
-        if cls._config is None:
-            cls._config = json.loads(os.environ.get('EMWRAP_CONFIG', '{}'))
+        """ Return the merged config (or one of its keys). The layers are
+        reloaded when their files change, the merge is cached. """
+        builtin = cls._load_builtin()
+        site = cls._load_site()
+        # The merge is cached for the same layer dicts (kept referenced in
+        # _merged_key, so their ids are not reused by new dicts)
+        mkey = cls._merged_key
+        if cls._merged is None or not mkey or mkey[0] is not builtin or mkey[1] is not site:
+            cls._merged = cls._merge(builtin, site)
+            cls._merged_key = (builtin, site)
+        config = cls._merged
+        return config.get(key, default or {}) if key else config
 
-        return cls._config.get(key, default or {}) if key else cls._config
+    @classmethod
+    def get_origin(cls, section, name):
+        """ Layer of a jobs/programs/packages/queues entry: 'builtin',
+        'site' or 'builtin+site' (a site override of a built-in entry). """
+        cls._get_config()
+        return cls._origins.get(section, {}).get(name)
+
+    @classmethod
+    def get_unresolved_variables(cls):
+        """ Variables of the site config not found when expanding it. """
+        cls._get_config()
+        return sorted(cls._unresolved)
+
+    @classmethod
+    def get_merged_config(cls):
+        """ The config jobs run with: built-in merged with site. """
+        return cls._get_config()
+
+    @classmethod
+    def get_builtin_config(cls):
+        """ The built-in layer (code's emwrap_config.json). """
+        return cls._load_builtin()
+
+    @classmethod
+    def get_site_config(cls):
+        """ The site layer (EMWRAP_CONFIG file or inline JSON), with its
+        variables expanded. """
+        return cls._load_site()
+
+    @classmethod
+    def get_layers(cls):
+        """ Description of the config layers: name, file (None for an inline
+        or unset site config) and the site folders. """
+        site_file = cls.get_site_config_file()
+        return [
+            {'layer': BUILTIN, 'file': _BUILTIN_CONFIG_FILE,
+             'forms': cls.get_forms_dir(), 'workflows': cls.get_workflows_dir()},
+            {'layer': SITE, 'file': site_file,
+             'inline': cls.is_inline_config(),
+             'forms': cls.get_site_forms_dir(),
+             'workflows': cls.get_site_workflows_dir(),
+             'scripts': cls.get_site_scripts_dir()},
+        ]
+
+    @classmethod
+    def export_inline_config(cls, path):
+        """ Write the inline JSON of EMWRAP_CONFIG (deprecated) to a site
+        config file (migration helper). Absolute paths inside the folder of
+        the new file are written with ${SITE_SCRIPTS} (its 'scripts'
+        folder) or ${CONFIG_DIR}. The file must not exist. """
+        if not cls.is_inline_config():
+            raise Exception("EMWRAP_CONFIG does not contain an inline JSON "
+                            "to export.")
+        path = os.path.abspath(os.path.expanduser(path))
+        if os.path.exists(path):
+            raise Exception(f"File already exists: {path}")
+        config = json.loads(os.environ['EMWRAP_CONFIG'])
+        config_dir = os.path.dirname(path)
+        prefixes = [(os.path.join(config_dir, 'scripts') + os.sep, '${SITE_SCRIPTS}/'),
+                    (config_dir + os.sep, '${CONFIG_DIR}/')]
+
+        def _vars(value):
+            if isinstance(value, dict):
+                return {k: _vars(v) for k, v in value.items()}
+            if isinstance(value, list):
+                return [_vars(v) for v in value]
+            if isinstance(value, str):
+                for prefix, var in prefixes:
+                    value = value.replace(prefix, var)
+            return value
+
+        os.makedirs(config_dir, exist_ok=True)
+        Path.writeJsonAtomic(path, _vars(config))
+        return path
 
     @classmethod
     def get_jobs(cls):
-        return {**cls._jobs, **cls._spa_jobs}
+        return cls._get_config('jobs')
 
     @classmethod
     def get_programs(cls):
@@ -356,7 +392,7 @@ class ProcessingConfig:
 
     @classmethod
     def get_packages(cls):
-        return cls._packages
+        return cls._get_config('packages', [])
 
     @classmethod
     def get_queues(cls):
@@ -371,10 +407,19 @@ class ProcessingConfig:
         return cls.get_queues_dict().get(queue_name, None)
 
     @classmethod
+    def get_job_aliases(cls):
+        """ Job types merged into another one: {old type: new type}
+        ('job_aliases' of the config, see get_job_type). """
+        return cls._get_config('job_aliases')
+
+    @classmethod
     def get_job_type(cls, jobtype):
         """ Return the job type that handles this one: the same type or,
-        for a type that was merged into another one, that other type. """
-        return cls._job_aliases.get(jobtype, jobtype)
+        for a type that was merged into another one, that other type
+        ('job_aliases' of the config: {old type: type that replaces it};
+        jobs saved with the old type keep it and their folder, new jobs
+        are created with the new one). """
+        return cls.get_job_aliases().get(jobtype, jobtype)
 
     @classmethod
     def get_job_conf(cls, jobtype):
@@ -388,21 +433,27 @@ class ProcessingConfig:
 
     @classmethod
     def get_forms_dir(cls):
-        """Return the forms directory, shipped alongside the code."""
+        """Return the built-in forms directory, shipped alongside the code."""
         return _DEFAULT_FORMS_DIR
 
     @classmethod
     def get_job_form_file(cls, jobtype):
-        return os.path.join(cls.get_forms_dir(),
-                            f'{cls.get_job_type(jobtype)}.json')
+        """ Form of a job type (or of the type it was merged into, see
+        get_job_type): from the site forms folder if it is there (a site
+        job, or an override of a built-in form), else built-in. """
+        fn = f'{cls.get_job_type(jobtype)}.json'
+        if site_dir := cls.get_site_forms_dir():
+            site_file = os.path.join(site_dir, fn)
+            if os.path.exists(site_file):
+                return site_file
+        return os.path.join(cls.get_forms_dir(), fn)
 
     @classmethod
     def get_job_form(cls, jobtype):
         if cls.get_job_type(jobtype) in cls.get_jobs():
             jsonFile = cls.get_job_form_file(jobtype)
             if os.path.exists(jsonFile):
-                with open(jsonFile) as f:
-                    job_form = json.load(f)
+                job_form = _load_json(jsonFile)
                 cls._validate_enum_orders(job_form, jsonFile)
                 return job_form
             else:
@@ -448,11 +499,17 @@ class ProcessingConfig:
                 validate_param(param)
 
     @classmethod
-    def get_workflow_file(cls, workflowId, internal=True):
-        """ Return the file of a workflow: from the workflows folder or,
-        with internal=True, from its 'internal' sub-folder (code and tests
-        only). Returns the path in the workflows folder when not found. """
+    def get_workflow_file(cls, workflowId, internal=True, site=True):
+        """ Return the file of a workflow: from the site workflows folder
+        (a site workflow or an override of a built-in one, unless
+        site=False), the built-in workflows folder or, with internal=True,
+        its 'internal' sub-folder (code and tests only). Returns the path
+        in the built-in workflows folder when not found. """
         fn = f'{workflowId}.json'
+        if site and (site_dir := cls.get_site_workflows_dir()):
+            site_file = os.path.join(site_dir, fn)
+            if os.path.exists(site_file):
+                return site_file
         workflowFile = os.path.join(cls.get_workflows_dir(), fn)
         if internal and not os.path.exists(workflowFile):
             internalFile = os.path.join(cls.get_internal_workflows_dir(), fn)
@@ -461,17 +518,17 @@ class ProcessingConfig:
         return workflowFile
 
     @classmethod
-    def get_workflow(cls, workflowId, internal=True):
-        workflowFile = cls.get_workflow_file(workflowId, internal=internal)
+    def get_workflow(cls, workflowId, internal=True, site=True):
+        workflowFile = cls.get_workflow_file(workflowId, internal=internal,
+                                             site=site)
         if not os.path.exists(workflowFile):
             raise Exception(f"Workflow file: {Color.red(workflowFile)} does not exists.")
-            
-        with open(workflowFile) as f:
-            return json.load(f)
+
+        return _load_json(workflowFile)
 
     @classmethod
     def get_workflows_dir(cls):
-        """Return the workflows directory, shipped alongside the code."""
+        """Return the built-in workflows directory, shipped with the code."""
         return _DEFAULT_WORKFLOWS_DIR
 
     @classmethod
@@ -485,14 +542,14 @@ class ProcessingConfig:
         """Return the top-level config directory shipped with the code.
         It contains the 'emwrap.bashrc' template, plus the 'forms',
         'workflows' and 'scripts' sub-directories, and is used by
-        'emh-tomo --update' to populate/refresh a local installation.
+        'emh --update' to populate/refresh a local installation.
         """
         return _DEFAULT_CONFIG_DIR
 
     @classmethod
     def get_scripts_templates_dir(cls):
         """Return the directory with the .template scripts shipped with the
-        code (used by 'emh-tomo --update' to populate the local 'scripts'
+        code (used by 'emh --update' to populate the local 'scripts'
         folder). Not to be confused with get_scripts_dir(), which is the
         installed/target scripts directory (from the SCRIPTS env var).
         """
@@ -500,43 +557,77 @@ class ProcessingConfig:
 
     @classmethod
     def get_workflows(cls):
-        """Return title and description metadata for each workflow offered
-        to users (the internal ones are not listed)."""
-        workflows_dir = cls.get_workflows_dir()
-        if not workflows_dir or not os.path.exists(workflows_dir):
-            return []
+        """Return the workflows offered to users (not the internal ones):
+        id, file, title, description and category ('builtin' or 'site'),
+        and 'path' (the file they are read from). A site workflow with the
+        id of a built-in one overrides it ('overrides': True). Workflows
+        that do not parse are listed with 'parseError'."""
+        found = {}
+        for category, folder in [(BUILTIN, cls.get_workflows_dir()),
+                                 (SITE, cls.get_site_workflows_dir())]:
+            if not folder or not os.path.isdir(folder):
+                continue
+            for workflow_file in sorted(w for w in os.listdir(folder)
+                                         if w.endswith('.json')):
+                workflow_id = os.path.splitext(workflow_file)[0]
+                path = os.path.join(folder, workflow_file)
+                wf = {
+                    'id': workflow_id,
+                    'file': workflow_file,
+                    'path': path,
+                    'category': category,
+                    'title': workflow_id,
+                    'description': '',
+                }
+                try:
+                    workflow_def = _load_json(path)
+                    wf['title'] = (workflow_def.get('title')
+                                   or workflow_def.get('name', workflow_id))
+                    wf['description'] = workflow_def.get('description', '')
+                except Exception as e:
+                    wf['parseError'] = str(e)
+                if workflow_id in found:
+                    wf['overrides'] = True
+                found[workflow_id] = wf
 
-        workflows = []
-        for workflow_file in sorted(w for w in os.listdir(workflows_dir)
-                                     if w.endswith('.json')):
-            workflow_id = os.path.splitext(workflow_file)[0]
-            try:
-                workflow_def = cls.get_workflow(workflow_id)
-                title = workflow_def.get('title') or workflow_def.get('name', workflow_id)
-                description = workflow_def.get('description', '')
-            except Exception:
-                title = workflow_id
-                description = ''
-
-            workflows.append({
-                'id': workflow_id,
-                'file': workflow_file,
-                'title': title,
-                'description': description,
-            })
-
-        return workflows
+        return sorted(found.values(), key=lambda wf: wf['id'])
 
     @classmethod
-    def save_workflow(cls, workflowId, workflowDef):
-        workflowFile = cls.get_workflow_file(workflowId)
+    def check_writable(cls, path):
+        """ Raise if path is not inside the site config folder: the
+        built-in config (and anything else) is never written. """
+        site_dir = cls.get_site_dir()
+        if not site_dir:
+            raise Exception("There is no site config folder to write to "
+                            "(EMWRAP_CONFIG must be the path of the site "
+                            f"{CONFIG_FILE_NAME} file).")
+        real_site = os.path.realpath(site_dir)
+        real_path = os.path.realpath(path)
+        if os.path.commonpath([real_site, real_path]) != real_site:
+            raise Exception(f"Can not write outside the site config folder "
+                            f"{site_dir}: {path}")
+        return path
 
-        if not os.path.exists(workflowFile):
-            raise Exception(f"Workflow file: {Color.red(workflowFile)} does not exists.")
+    @classmethod
+    def save_workflow(cls, workflowId, workflowDef, overwrite=True):
+        """ Save a workflow in the site workflows folder. Saving a built-in
+        workflow writes a site copy with the same id, which overrides it.
+        Internal workflows can not be saved. With overwrite=False, raise if
+        the site file already exists. """
+        if os.path.exists(os.path.join(cls.get_internal_workflows_dir(),
+                                       f'{workflowId}.json')):
+            raise Exception(f"Internal workflow {workflowId} can not be edited.")
+        if not os.path.exists(cls.get_workflow_file(workflowId, internal=False)):
+            raise Exception(f"Workflow {workflowId} does not exist.")
 
-        with open(workflowFile, 'w') as f:
-            json.dump(workflowDef, f, indent=4)
-            f.write('\n')
+        site_dir = cls.get_site_workflows_dir()
+        workflowFile = cls.check_writable(
+            os.path.join(site_dir or '', f'{workflowId}.json'))
+        if not overwrite and os.path.exists(workflowFile):
+            raise Exception(f"The site workflow {workflowId} already exists: "
+                            f"{workflowFile}")
+        os.makedirs(site_dir, exist_ok=True)
+        Path.writeJsonAtomic(workflowFile, workflowDef)
 
         return workflowFile
 
@@ -545,18 +636,10 @@ class ProcessingConfig:
         """Return the launcher prefix for emwrap job modules.
 
         Uses EMWRAP_CONFIG['programs']['EMWRAP']['launcher'] when set,
-        otherwise falls back to DEFAULT_EMWRAP_LAUNCHER ('emh-tomo --launch').
+        otherwise falls back to DEFAULT_EMWRAP_LAUNCHER ('emh --launch').
         """
         return (cls.get_programs().get('EMWRAP', {}).get('launcher', '')
                 or cls.DEFAULT_EMWRAP_LAUNCHER)
-
-    @classmethod
-    def _launcher_program_exists(cls, program):
-        if os.path.exists(program):
-            return True
-        if program == sys.executable:
-            return True
-        return bool(shutil.which(program))
 
     @classmethod
     def resolve_launcher(cls, launcher):
@@ -564,7 +647,7 @@ class ProcessingConfig:
 
         If the launcher value starts with 'emwrap.' it is treated as a Python
         module path and prefixed with the EMWRAP program launcher from config
-        (by default 'emh-tomo --launch').
+        (by default 'emh --launch').
         """
         if not launcher or not launcher.startswith('emwrap.'):
             return launcher
@@ -583,253 +666,6 @@ class ProcessingConfig:
         return None
 
     @classmethod
-    def print_config(cls):
-        print(json.dumps(cls._get_config(), indent=4))
-
-    @classmethod
     def get_scripts_dir(cls):
         cls.scripts_dir = os.environ.get('SCRIPTS', '')
         return cls.scripts_dir
-
-    @classmethod
-    def get_launcher_info(cls, item):
-        raw_launcher = item.get('launcher', '')
-        launcher = raw_launcher
-
-        if not launcher:
-            return {
-                'launcher': '',
-                'program': '',
-                'arguments': '',
-                'display_program': '',
-                'display': 'MISSING launcher.',
-                'exists': False,
-                'status': 'error',
-                'status_label': 'Missing'
-            }
-
-        if launcher.startswith('emwrap.'):
-            try:
-                launcher = cls.resolve_launcher(launcher)
-            except Exception as exc:
-                return {
-                    'launcher': raw_launcher,
-                    'program': '',
-                    'arguments': '',
-                    'display_program': '',
-                    'display': str(exc),
-                    'exists': False,
-                    'status': 'error',
-                    'status_label': 'Unresolved'
-                }
-
-        parts = launcher.split()
-        program = parts[0]
-        arguments = ' '.join(parts[1:])
-        display_program = program
-        scripts_dir = cls.get_scripts_dir()
-
-        if scripts_dir and program.startswith(scripts_dir):
-            display_program = program.replace(scripts_dir, '$SCRIPTS')
-
-        exists = cls._launcher_program_exists(program)
-
-        return {
-            'launcher': launcher,
-            'program': program,
-            'arguments': arguments,
-            'display_program': display_program,
-            'display': ' '.join(p for p in [display_program, arguments] if p),
-            'exists': exists,
-            'status': 'ok' if exists else 'error',
-            'status_label': 'OK' if exists else 'Missing executable'
-        }
-
-    @classmethod
-    def get_config_report(cls):
-        conf = cls._get_config()
-
-        if not conf:
-            raise Exception("Configuration is not valid.")
-
-        scripts_dir = cls.get_scripts_dir()
-        # 'forms' and 'workflows' are no longer part of EMWRAP_CONFIG; both
-        # ship with the code, at fixed locations (see get_forms_dir() and
-        # get_workflows_dir()).
-        workflows_dir = cls.get_workflows_dir()
-        workflows_exists = os.path.exists(workflows_dir)
-        workflow_files = []
-        workflow_rows = []
-
-        if workflows_exists:
-            workflow_files = sorted(w for w in os.listdir(workflows_dir)
-                                    if w.endswith('.json'))
-            workflow_rows = [
-                {
-                    'name': workflow_file,
-                    'workflow_id': os.path.splitext(workflow_file)[0]
-                }
-                for workflow_file in workflow_files
-            ]
-
-        # NOTE: 'jobs' is no longer part of EMWRAP_CONFIG either; the
-        # available job types are defined in ProcessingConfig._jobs
-        # (see get_jobs()).
-        required_keys = ['programs']
-        for key in required_keys:
-            if not conf.get(key, None):
-                raise Exception(f"Configuration is not valid: '{key}' is required.")
-
-        forms_dir = cls.get_forms_dir()
-        forms_exists = os.path.exists(forms_dir)
-
-        def _count_value(value):
-            if isinstance(value, (dict, list, tuple, set)):
-                return len(value)
-            return 0
-
-        summary = [
-            {
-                'label': 'SCRIPTS',
-                'value': scripts_dir or 'NO SCRIPTS DIR SET',
-                'status': 'ok' if scripts_dir else 'warning',
-                'status_label': 'Configured' if scripts_dir else 'Unset',
-                'validation': 'Displayed by check_config',
-                'details': 'Used to shorten launcher paths.'
-            },
-            {
-                'label': 'WORKFLOWS',
-                'value': workflows_dir,
-                'status': 'ok' if workflows_exists else 'error',
-                'status_label': 'OK' if workflows_exists else 'Missing dir',
-                'validation': 'Directory shipped with the code, must exist.',
-                'details': f'{len(workflow_files)} workflow files found' if workflows_exists
-                           else 'WORKFLOWS DIR DOES NOT EXIST'
-            },
-            {
-                'label': 'FORMS',
-                'value': forms_dir,
-                'status': 'ok' if forms_exists else 'error',
-                'status_label': 'OK' if forms_exists else 'Missing dir',
-                'validation': 'Directory shipped with the code, must exist.',
-                'details': 'Directory existence is shown for convenience.'
-            },
-            {
-                'label': 'JOBS',
-                'value': f"{_count_value(cls.get_jobs())} configured",
-                'status': 'ok',
-                'status_label': 'OK',
-                'validation': 'Required by check_config',
-                'details': 'Configured processing job types.'
-            },
-            {
-                'label': 'PROGRAMS',
-                'value': f"{_count_value(conf.get('programs', {}))} configured",
-                'status': 'ok',
-                'status_label': 'OK',
-                'validation': 'Required by check_config',
-                'details': 'Configured external program launchers.'
-            }
-        ]
-
-        job_rows = []
-        for job_name, job_conf in sorted(cls.get_jobs().items()):
-            launcher_info = cls.get_launcher_info(job_conf)
-            form_file = cls.get_job_form_file(job_name)
-            job_rows.append({
-                'name': job_name,
-                'launcher': launcher_info['display'],
-                'launcher_status': launcher_info['status'],
-                'launcher_status_label': launcher_info['status_label'],
-                'form_file': form_file,
-                'form_exists': os.path.exists(form_file),
-                'form_status': 'ok' if os.path.exists(form_file) else 'warning',
-                'form_status_label': 'OK' if os.path.exists(form_file) else 'Missing form'
-            })
-
-        program_rows = []
-        for program_name, program_conf in sorted(conf.get('programs', {}).items()):
-            launcher_info = cls.get_launcher_info(program_conf)
-            program_rows.append({
-                'name': program_name,
-                'launcher': launcher_info['display'],
-                'launcher_status': launcher_info['status'],
-                'launcher_status_label': launcher_info['status_label']
-            })
-
-        return {
-            'summary': summary,
-            'workflow_files': workflow_files,
-            'workflow_rows': workflow_rows,
-            'job_rows': job_rows,
-            'program_rows': program_rows
-        }
-    
-    @classmethod
-    def check_config(cls):
-        """ Check if the current configuration is valid. """
-        conf = cls._get_config()
-
-        if not conf:
-            raise Exception("Configuration is not valid.")
-
-        report = cls.get_config_report()
-        summary = {row['label']: row for row in report['summary']}
-
-        if scripts_dir := cls.get_scripts_dir():
-            print(f"\n{Color.cyan('SCRIPTS')}={Color.bold(scripts_dir)}")
-        else:
-            print(f"\n{Color.cyan('SCRIPTS')}={Color.red(summary['SCRIPTS']['value'])}")
-
-        workflows_dir = cls.get_workflows_dir()
-        if os.path.exists(workflows_dir):
-            print(f"\n{Color.cyan('WORKFLOWS')}={Color.bold(workflows_dir)}")
-            for workflow in report['workflow_files']:
-                print(f"  {Color.blue(workflow)}")
-        else:
-            print(f"\n{Color.cyan('WORKFLOWS')}={Color.red('WORKFLOWS DIR DOES NOT EXIST')}: {workflows_dir}")
-
-        cls.check_job_launchers(conf)
-        cls.check_programs(conf)
-
-    @classmethod
-    def _check_launcher(cls, item):
-        launcher_info = cls.get_launcher_info(item)
-
-        if launcher_info['launcher']:
-            color = Color.green if launcher_info['exists'] else Color.red
-            launcher_line = ' '.join(
-                p for p in [
-                    color(launcher_info['display_program']),
-                    launcher_info['arguments']
-                ] if p
-            )
-        else:
-            launcher_line = Color.red(f"MISSING launcher.")
-
-        return launcher_line
-
-    @classmethod
-    def check_job_launchers(cls, conf):
-        print(f"\n>>> {Color.warn('JOB LAUNCHERS')}")
-
-
-        headers = ["JOB", "LAUNCHER", "FORM"]
-        format_str = u'{:<30}{:<70}{:<40}'
-        print('\n' + format_str.format(*headers))
-
-        # 'jobs' are defined in ProcessingConfig._jobs, not in EMWRAP_CONFIG
-        for jobName, jobConf in cls.get_jobs().items():
-            launcher_line = cls._check_launcher(jobConf)
-            print(format_str.format(jobName, launcher_line, ''))
-
-    @classmethod
-    def check_programs(cls, conf):
-        print(f"\n>>> {Color.warn('PROGRAMS')}")
-
-        headers = ["PROGRAM", "LAUNCHER"]
-        format_str = u'{:<30}{:<70}'
-        print('\n' + format_str.format(*headers))
-        for programName, programConf in conf.get('programs', {}).items():
-            launcher_line = cls._check_launcher(programConf)    
-            print(format_str.format(programName, launcher_line))

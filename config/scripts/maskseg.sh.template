@@ -1,0 +1,9 @@
+#!/bin/bash
+
+# Launcher of the 'maskseg' conda env (nnU-Net v2, PyTorch) for the
+# emw-maskseg job (see emwrap/maskseg/README.md for the environment)
+
+source /path/to/miniforge3/etc/profile.d/conda.sh   # adjust path if conda lives elsewhere
+conda activate maskseg
+
+"$@"

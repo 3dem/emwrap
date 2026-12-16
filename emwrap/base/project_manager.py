@@ -1590,6 +1590,25 @@ class ProjectManager(FolderManager):
                         if k.startswith(qprefix) and v is not None})
         return qparams
 
+    @staticmethod
+    def _gpu_line(queue, gpus, gpu_type, qparams):
+        """ The {gpu_line} of a queue template for a job with GPUs: the
+        queue's 'gpu_line' (a format string with {gpus}, {gpu_type} and
+        {mig}; '' for none) or, by default, the LSF one. """
+        mig = ':mig=2' if qparams.get('mig', False) else ''
+        fmt = queue.get('gpu_line')
+        if fmt is None:
+            gpu_line = ProcessingConfig.DEFAULT_GPU_LINE.format(gpus=gpus, mig=mig)
+            if gpu_type != 'any':
+                gpu_line += f'\n#BSUB -R {gpu_type.lower()}'
+            return gpu_line
+        try:
+            return fmt.format(gpus=gpus, gpu_type=gpu_type, mig=mig)
+        except (KeyError, IndexError, ValueError) as e:
+            raise Exception(f"Invalid 'gpu_line' of queue {queue.get('name')}: "
+                            f"{fmt!r} ({e}). It can use {{gpus}}, {{gpu_type}} "
+                            f"and {{mig}}.")
+
     def _prepareQueueSubmission(self, cmd, job_params, folder_path, job_id=None):
         """Build cluster submission script content and command for a job folder."""
         qname = job_params.get('queue.name', 'NO-NAME')
@@ -1623,14 +1642,7 @@ class ProjectManager(FolderManager):
             cores_per_gpu = int(queue.get('cores_per_gpu', 10))
             cpus = max(cpus, gpus * cores_per_gpu)
 
-        if gpus:
-            # FIXME: Use emgoat for a more general interaction with HPC
-            mig = ':mig=2' if qparams.get('mig', False) else ''
-            gpu_line = f'#BSUB -gpu "num={gpus}/host:mode=shared{mig}"'
-            if gpu_type != 'any':
-                gpu_line += f'\n#BSUB -R {gpu_type.lower()}'
-        else:
-            gpu_line = ''
+        gpu_line = self._gpu_line(queue, gpus, gpu_type, qparams) if gpus else ''
 
         if cpus == 0:
             raise Exception("Neither CPUs nor GPUs are set. Please set at least one of them.")

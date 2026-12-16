@@ -24,18 +24,20 @@ import argparse
 import runpy
 import subprocess
 
-from emtools.utils import Color
+from emtools.utils import Color, Path
 
 from emwrap.base import ProcessingConfig
+from emwrap.base.config import CONFIG_FILE_NAME
+from emwrap.base import config_cli
 
 
-# Fixed location of the emhub instance used by 'emh-tomo --run'.
+# Fixed location of the emhub instance used by 'emh --run'.
 INSTANCE_DIR = os.path.expanduser('~/.emhub/instances/tomo')
 
-# Source checkouts updated by 'emh-tomo --update', found under EMSTACK_HOME.
+# Source checkouts updated by 'emh --update', found under EMSTACK_HOME.
 SOURCE_REPOS = ('emtools', 'emhub', 'emwrap')
 
-# User automatically logged in when running 'emh-tomo --run', via emhub's
+# User automatically logged in when running 'emh --run', via emhub's
 # EMHUB_LOGGED_USER environment variable (see emhub/emhub/__init__.py,
 # '_login_user_from_env'). This is the special admin user created by
 # emhub's DataManager.create_admin().
@@ -43,20 +45,36 @@ RUN_LOGGED_USER = 'admin'
 
 
 class EMhubTomo:
-    """ Entry point for the 'emh-tomo' command. """
+    """ Entry point for the 'emh' command. """
 
     @classmethod
     def _run_config(cls, action):
         """ Run one of the config actions:
-            'list'          -> print the current configuration
+            'list'          -> print the current (merged) configuration
+            'list:builtin'  -> print the built-in layer
+            'list:site'     -> print the site layer (variables expanded)
             'check'         -> validate the current configuration
             'form:JOB_TYPE' -> print the form for the given job type
+            'export:FILE'   -> write the inline EMWRAP_CONFIG JSON to FILE
         """
         if action == 'list':
-            ProcessingConfig.print_config()
+            config_cli.print_config()
+
+        elif action in ('list:builtin', 'list:site'):
+            layer = (ProcessingConfig.get_builtin_config() if action == 'list:builtin'
+                     else ProcessingConfig.get_site_config())
+            print(json.dumps(layer, indent=4))
+
+        elif action.startswith('export:'):
+            path = action.split(':', 1)[1]
+            if not path:
+                raise Exception("Missing FILE in '--config export:FILE'.")
+            path = ProcessingConfig.export_inline_config(path)
+            print(f"Site config written to: {Color.bold(path)}")
+            print(f"Use it with: export EMWRAP_CONFIG={path}")
 
         elif action == 'check':
-            ProcessingConfig.check_config()
+            config_cli.check_config()
             print(Color.green("Configuration is valid."))
 
         elif action.startswith('form:'):
@@ -76,10 +94,12 @@ class EMhubTomo:
         else:
             raise Exception(
                 f"Invalid --config value: '{action}'. "
-                "Expected one of: 'list', 'check', 'form:JOB_TYPE'.")
+                "Expected one of: 'list', 'list:builtin', 'list:site', "
+                "'check', 'form:JOB_TYPE', 'export:FILE'.")
 
     @classmethod
-    def _copy_missing_templates(cls, templates_dir, target_dir, executable=False):
+    def _copy_missing_templates(cls, templates_dir, target_dir, executable=False,
+                                skip=None):
         """ Copy every '*.template' file found directly under 'templates_dir'
         into 'target_dir', stripping the '.template' suffix. Existing files
         in 'target_dir' are never overwritten (their content is left alone).
@@ -88,12 +108,14 @@ class EMhubTomo:
         755 on every call -- some shipped .template files are not
         executable in the repo (e.g. depending on how they were checked
         out), and this makes sure the scripts generated from them can always
-        be run directly, even on a re-run of 'emh-tomo --update'.
+        be run directly, even on a re-run of 'emh --update'.
 
         Prints one line per template: copied ones in green, skipped
-        (already existing) ones in red. Returns the list of template file
-        names found.
+        (already existing) ones in red. 'skip' is a dict with the names
+        (without '.template') not to copy and the reason, printed instead.
+        Returns the list of template file names found.
         """
+        skip = skip or {}
         template_files = sorted(
             f for f in os.listdir(templates_dir) if f.endswith('.template'))
 
@@ -102,7 +124,10 @@ class EMhubTomo:
             src_file = os.path.join(templates_dir, template_file)
             dst_file = os.path.join(target_dir, name)
 
-            if os.path.exists(dst_file):
+            if name in skip and not os.path.exists(dst_file):
+                print(f"    {Color.red('SKIPPED')}          {name}: {skip[name]}")
+                continue
+            elif os.path.exists(dst_file):
                 print(f"    {Color.red('EXISTS, skipped')}  {name}")
             else:
                 shutil.copy2(src_file, dst_file)
@@ -115,38 +140,90 @@ class EMhubTomo:
 
     @classmethod
     def _get_home_dir(cls):
-        """ Return the installation folder, the one holding the 'emh-tomo'
+        """ Return the installation folder, the one holding the 'emh'
         script together with 'bashrc', 'emwrap.bashrc' and 'scripts'.
 
-        The generated 'emh-tomo' script exports EMHUB_TOMO_HOME with its own
-        location. Installations generated before that variable existed are
-        resolved from EMSTACK_HOME ('<installation folder>/source'), which
-        'bashrc' exports in both cases.
+        The generated 'emh' script exports EMH_HOME with its own location
+        (EMHUB_TOMO_HOME in the 'emh-tomo' script of older installations).
+        Installations generated before those variables existed are resolved
+        from EMSTACK_HOME ('<installation folder>/source'), which 'bashrc'
+        exports in all cases.
         """
-        if home_dir := os.environ.get('EMHUB_TOMO_HOME'):
-            return os.path.abspath(home_dir)
+        for var in ('EMH_HOME', 'EMHUB_TOMO_HOME'):
+            if home_dir := os.environ.get(var):
+                return os.path.abspath(home_dir)
 
         emstack_home = os.environ.get('EMSTACK_HOME')
         if not emstack_home:
             raise Exception(
-                "Neither EMHUB_TOMO_HOME nor EMSTACK_HOME is set, so the "
-                "installation folder can not be resolved. Run the 'emh-tomo' "
+                "Neither EMH_HOME nor EMSTACK_HOME is set, so the "
+                "installation folder can not be resolved. Run the 'emh' "
                 "script generated by the installer, which activates the "
                 "environment before calling this module.")
 
         return os.path.dirname(os.path.abspath(emstack_home))
 
     @classmethod
+    def _link_emh_script(cls, home_dir):
+        """ Older installations have an 'emh-tomo' script, the former name
+        of 'emh': add an 'emh' link to it, so both names work (site configs
+        and services may still use 'emh-tomo'). """
+        emh = os.path.join(home_dir, 'emh')
+        old = os.path.join(home_dir, 'emh-tomo')
+        if os.path.exists(old) and not os.path.lexists(emh):
+            os.symlink('emh-tomo', emh)
+            print(f"    {Color.green('CREATED')}          emh -> emh-tomo "
+                  f"(new name of the command)")
+
+    @classmethod
+    def _complete_site_config(cls, site_file, template_file):
+        """ Programs and queues belong to the site config (jobs and packages
+        are built in): add to an existing site file what it is missing from
+        the template -- the programs it does not define (e.g. new ones of a
+        release) and the queues when it has none. Nothing it already has is
+        changed. A file that does not parse is left alone. """
+        try:
+            with open(site_file) as f:
+                site = json.load(f)
+            with open(template_file) as f:
+                template = json.load(f)
+        except Exception as e:
+            print(f"    {Color.red('NOT CHECKED')}      {CONFIG_FILE_NAME}: {e}")
+            return
+
+        added = []
+        programs = site.get('programs')
+        if not isinstance(programs, dict):
+            programs = site['programs'] = {}
+        for name, conf in (template.get('programs') or {}).items():
+            if name not in programs:
+                programs[name] = conf
+                added.append(f'program {name}')
+        if 'queues' not in site and template.get('queues'):
+            site['queues'] = template['queues']
+            added.append('queues')
+
+        if added:
+            Path.writeJsonAtomic(site_file, site)
+            print(f"    {Color.green('ADDED')}            {CONFIG_FILE_NAME}: "
+                  f"{', '.join(added)}")
+
+    @classmethod
     def _update_config(cls):
         """ Set up the local configuration files and 'scripts' folder from
         the templates shipped with the code -- existing files are never
         overwritten:
-          - copy 'emwrap.bashrc' into the installation folder
-          - create its 'scripts' folder (if missing) and copy into it
-            any missing script template
+          - copy 'emwrap.bashrc' and the site config 'emwrap_config.json'
+            into the installation folder (not the site config while
+            EMWRAP_CONFIG is an inline JSON, see below); an existing site
+            config gets the programs it does not define and the queues
+            when it has none (see _complete_site_config)
+          - create its 'forms' and 'workflows' folders (site forms and
+            workflows) and its 'scripts' folder, copying into it any
+            missing script template
 
-        Everything goes next to the 'emh-tomo' script, not into the current
-        directory: 'emh-tomo' sources 'emwrap.bashrc' from its own folder,
+        Everything goes next to the 'emh' script, not into the current
+        directory: 'emh' sources 'emwrap.bashrc' from its own folder,
         and 'emwrap.bashrc' in turn resolves the launchers from the
         'scripts' folder next to it.
 
@@ -162,9 +239,39 @@ class EMhubTomo:
             raise Exception(f"Installation folder not found: {home_dir}")
 
         print(f">>> Updating configuration files in: {Color.bold(home_dir)}")
-        config_templates = cls._copy_missing_templates(config_dir, home_dir)
+        cls._link_emh_script(home_dir)
+        # An installation still using the inline JSON (deprecated) in its
+        # emwrap.bashrc would not use the site config template: it is not
+        # copied, so the inline JSON can be exported there instead
+        site_file = os.path.join(home_dir, CONFIG_FILE_NAME)
+        site_existed = os.path.exists(site_file)
+        skip = {}
+        if ProcessingConfig.is_inline_config():
+            skip[CONFIG_FILE_NAME] = "EMWRAP_CONFIG is an inline JSON (deprecated)"
+        config_templates = cls._copy_missing_templates(config_dir, home_dir,
+                                                       skip=skip)
         if not config_templates:
             print(Color.red(f"    No config templates found in {config_dir}"))
+        if skip and not os.path.exists(site_file):
+            print(f"\n    To move it to a site config file:\n"
+                  f"      emh --config export:{site_file}\n"
+                  f"    and replace the EMWRAP_CONFIG JSON in emwrap.bashrc with:\n"
+                  f"      export EMWRAP_CONFIG=$ROOT/{CONFIG_FILE_NAME}\n")
+
+        site_dir = ProcessingConfig.get_site_dir()
+        other_site = bool(site_dir) and (os.path.realpath(site_dir) !=
+                                         os.path.realpath(home_dir))
+        if other_site:
+            print(f"    Site config folder (EMWRAP_CONFIG): {Color.bold(site_dir)}, "
+                  f"not the installation folder; its folders are not changed.")
+        elif site_existed and not skip:
+            cls._complete_site_config(
+                site_file, os.path.join(config_dir, f'{CONFIG_FILE_NAME}.template'))
+        for name in ('forms', 'workflows'):
+            folder = os.path.join(home_dir, name)
+            if not os.path.isdir(folder):
+                os.makedirs(folder)
+                print(f"    {Color.green('CREATED')}          {name} folder")
 
         templates_dir = ProcessingConfig.get_scripts_templates_dir()
         if not os.path.isdir(templates_dir):
@@ -197,7 +304,7 @@ class EMhubTomo:
             raise Exception(
                 "EMSTACK_HOME is not set. Make sure the installation "
                 "environment has been activated (e.g. 'source bashrc') "
-                "before running 'emh-tomo --update'.")
+                "before running 'emh --update'.")
 
         for repo in SOURCE_REPOS:
             repo_dir = os.path.join(emstack_home, repo)
@@ -240,7 +347,7 @@ class EMhubTomo:
             raise Exception(
                 "EMSTACK_HOME is not set. Make sure the installation "
                 "environment has been activated (e.g. 'source bashrc') "
-                "before running 'emh-tomo --run'.")
+                "before running 'emh --run'.")
 
         extras_src = os.path.join(emstack_home, 'emhub', 'extras', 'processing')
         if not os.path.isdir(extras_src):
@@ -289,7 +396,7 @@ class EMhubTomo:
         lines = [
             '',
             sep,
-            f"  {Color.bold('emh-tomo')} server starting on port: {Color.green(port)}",
+            f"  {Color.bold('emh')} server starting on port: {Color.green(port)}",
             f"  Auto-logged in as user: {RUN_LOGGED_USER}",
             '',
             "  Running on a remote/HPC host? Tunnel from your client with:",
@@ -305,12 +412,12 @@ class EMhubTomo:
     def _launch(cls, launch_args):
         """Launch an emwrap job module (replaces scripts/emwrap_launcher.sh).
 
-        Usage: emh-tomo --launch MODULE [-i JOB.STAR] [-o OUTPUT_DIR] ...
+        Usage: emh --launch MODULE [-i JOB.STAR] [-o OUTPUT_DIR] ...
         """
         if not launch_args:
             raise Exception(
                 "Missing module name after '--launch'. "
-                "Usage: emh-tomo --launch MODULE [-i JOB.STAR] [-o OUTPUT_DIR]")
+                "Usage: emh --launch MODULE [-i JOB.STAR] [-o OUTPUT_DIR]")
 
         module = launch_args[0]
         if not module.startswith('emwrap.'):
@@ -334,7 +441,7 @@ class EMhubTomo:
     def _submit(cls, submit_args):
         """Submit a job by delegating to emw --submit.
 
-        Usage: emh-tomo --submit JOB_TYPE PARAMS_OR_FILE OUTPUT_FOLDER
+        Usage: emh --submit JOB_TYPE PARAMS_OR_FILE OUTPUT_FOLDER
                [--path PROJECT] [--dry]
         """
         from emwrap.base.project_manager import ProjectManager
@@ -348,7 +455,7 @@ class EMhubTomo:
 
     @classmethod
     def _run_server(cls, port=None):
-        """ Run the emh-tomo instance at INSTANCE_DIR
+        """ Run the emh instance at INSTANCE_DIR
         (~/.emhub/instances/tomo). If the instance does not exist yet, it
         is first created as a minimal emhub instance (via
         'emh-data --create_minimal') and the processing 'extra' files
@@ -356,7 +463,7 @@ class EMhubTomo:
 
         Flask is launched directly with the current Python interpreter
         (sys.executable -m flask), instead of the instance 'run.sh' script,
-        so the server always runs in the same environment as 'emh-tomo'
+        so the server always runs in the same environment as 'emh'
         and nothing in the instance folder can override it (e.g. by
         sourcing another environment).
 
@@ -406,29 +513,32 @@ class EMhubTomo:
     @classmethod
     def main(cls):
         p = argparse.ArgumentParser(
-            prog='emh-tomo',
-            description='emwrap tomography installer and configuration manager',
-            epilog=("Job launcher: emh-tomo --launch MODULE [-i JOB.STAR] [-o OUT/]\n"
-                    "Job submit:    emh-tomo --submit JOB_TYPE PARAMS OUTPUT_FOLDER"))
+            prog='emh',
+            description='EMhub installer, launcher and configuration manager',
+            epilog=("Job launcher: emh --launch MODULE [-i JOB.STAR] [-o OUT/]\n"
+                    "Job submit:    emh --submit JOB_TYPE PARAMS OUTPUT_FOLDER"))
 
         g = p.add_mutually_exclusive_group()
         g.add_argument('--config', '-c', metavar='ACTION',
                        help="Manage the emwrap configuration. ACTION is one of: "
-                            "'list' (print the current configuration), "
-                            "'check' (validate the current configuration), or "
+                            "'list' (print the current configuration, the "
+                            "built-in layer merged with the site one), "
+                            "'list:builtin' or 'list:site' (print one layer), "
+                            "'check' (validate the current configuration), "
                             "'form:JOB_TYPE' (print the form for the given job "
-                            "type).")
+                            "type), or 'export:FILE' (write the inline JSON of "
+                            "EMWRAP_CONFIG to a site config file).")
         g.add_argument('--update', '-u', action='store_true',
                        help="Pull the latest changes (git pull --prune) for "
                             "the emtools/emhub/emwrap source checkouts, "
                             "then copy any missing configuration file "
                             "(emwrap.bashrc) into the installation folder "
-                            "(the one holding this emh-tomo script) and "
+                            "(the one holding this emh script) and "
                             "create its 'scripts' folder if missing, copying "
                             "into it any missing script template.")
         g.add_argument('--run', '-r', nargs='?', const=0, default=None,
                        type=int, metavar='PORT',
-                       help=f"Run the emh-tomo instance at {INSTANCE_DIR}. "
+                       help=f"Run the emh instance at {INSTANCE_DIR}. "
                             "If it does not exist yet, it is created as a "
                             "minimal emhub instance and the processing extra "
                             "files shipped with emhub are copied into it. "
