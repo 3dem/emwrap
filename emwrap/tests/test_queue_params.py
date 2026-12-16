@@ -118,6 +118,32 @@ class TestQueueParams(unittest.TestCase):
     def test_no_queue(self):
         self.assertIsNone(self._submission({'queue.name': 'None', 'cpus': '1'}))
 
+    def test_gpu_line(self):
+        """ {gpu_line}: the LSF one by default, or the queue's own format
+        ('' for none); empty for jobs without GPUs. """
+        gpu_job = {'queue.name': 'cryoem', 'cpus': '1', 'gpus': '0 1'}
+        script = self._submission(gpu_job)['script_content']
+        self.assertIn('#BSUB -gpu "num=2/host:mode=shared"', script)
+        script = self._submission(dict(gpu_job, **{
+            'queue.param.cryoem.gpu_type': 'A100'}))['script_content']
+        self.assertIn('#BSUB -R a100', script)
+
+        self.queue['gpu_line'] = '#SBATCH --gres=gpu:{gpu_type}:{gpus}'
+        script = self._submission(dict(gpu_job, **{
+            'queue.param.cryoem.gpu_type': 'A100'}))['script_content']
+        self.assertIn('#SBATCH --gres=gpu:A100:2', script)
+        self.assertNotIn('#BSUB -gpu', script)
+        cpu_script = self._submission({'queue.name': 'cryoem', 'cpus': '1'})['script_content']
+        self.assertNotIn('--gres', cpu_script)
+
+        self.queue['gpu_line'] = ''
+        script = self._submission(gpu_job)['script_content']
+        self.assertNotIn('-gpu', script)
+        self.assertNotIn('--gres', script)
+        self.queue['gpu_line'] = '--gres={gpus_per_node}'
+        with self.assertRaisesRegex(Exception, "Invalid 'gpu_line'"):
+            self._submission(gpu_job)
+
 
 class TestQueueInspect(unittest.TestCase):
     """ ProjectManager.inspectJob: runs the 'inspect' command of the queue. """

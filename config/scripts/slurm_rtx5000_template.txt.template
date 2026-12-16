@@ -4,7 +4,7 @@
 #SBATCH --nodes=1
 #SBATCH --tasks=1
 #SBATCH --cpus-per-task={cpus}
-#SBATCH --gres=gpu:{gpus}
+{gpu_line}
 #SBATCH --mem=200G
 #SBATCH --output={job_out}
 #SBATCH --error={job_err}

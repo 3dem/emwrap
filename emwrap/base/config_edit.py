@@ -254,6 +254,19 @@ class SiteConfigEditor:
             ProcessingConfig._unresolved, ProcessingConfig._origins = saved
 
         warnings = result['warnings']
+        # Queues, field by field (ProcessingConfig.check_queue): errors
+        # refuse the save, warnings (files, programs) do not
+        result['queues'] = {}
+        for queue in expanded.get('queues') or []:
+            qname = queue.get('name')
+            check = ProcessingConfig.check_queue(queue)
+            result['queues'][qname] = check
+            for i in check['issues']:
+                msg = f"queues: {qname}: {i['message']}"
+                (result['errors'] if i['status'] == 'error' else warnings).append(msg)
+        if result['errors']:
+            result['error'] = result['errors'][0]
+            return result
         for section in DICT_SECTIONS:
             for name, conf in (expanded.get(section) or {}).items():
                 mconf = merged.get(section, {}).get(name)

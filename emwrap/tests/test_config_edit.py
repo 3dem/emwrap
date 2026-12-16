@@ -109,9 +109,20 @@ class TestConfigEdit(unittest.TestCase):
         E.update_entry('jobs', 'emw-mask-draw', None, self.sig(), delete=True)
         self.assertIn('emw-mask-draw', ProcessingConfig.get_jobs())
         self.assertNotIn('jobs', json.loads(self.read(self.site_file)))
-        E.update_entry('queues', 'q1', {'label': 'Q', 'template': 't', 'submit': 's'}, self.sig())
-        E.update_entry('queues', 'q1', {'label': 'Q2'}, self.sig())
-        self.assertEqual(json.loads(self.read(self.site_file))['queues'], [{'label': 'Q2', 'name': 'q1'}])
+        queue = {'template': '/no/such/t.txt', 'submit': '/bin/echo {job_script}',
+                 'cancel': '/bin/echo {job_id}'}
+        r = E.update_entry('queues', 'q1', dict(queue, label='Q'), self.sig())
+        self.assertTrue(any('File not found' in w for w in r['warnings']))  # saved
+        self.assertIn('q1', r['queues'])
+        E.update_entry('queues', 'q1', dict(queue, label='Q2'), self.sig())
+        self.assertEqual(json.loads(self.read(self.site_file))['queues'],
+                         [dict(queue, label='Q2', name='q1')])
+        # A queue that can not submit is refused
+        with self.assertRaisesRegex(Exception, "must use \\{job_script\\}"):
+            E.update_entry('queues', 'q1', dict(queue, submit='/bin/echo'), self.sig())
+        with self.assertRaisesRegex(Exception, "'cancel' is required"):
+            E.update_entry('queues', 'q2', {'template': 't', 'submit': 's {job_script}'},
+                           self.sig())
         E.update_entry('settings', 'scratch', '/tmp', self.sig())
         self.assertEqual(json.loads(self.read(self.site_file))['scratch'], '/tmp')
         with self.assertRaisesRegex(Exception, "needs a 'launcher'"):
@@ -120,6 +131,45 @@ class TestConfigEdit(unittest.TestCase):
             E.update_entry('settings', 'jobs', {}, self.sig())
         with self.assertRaisesRegex(Exception, 'not in the site config'):
             E.update_entry('programs', 'NOPE', None, self.sig(), delete=True)
+
+    def test_check_queue(self):
+        """ ProcessingConfig.check_queue: issues by field, placeholders of the
+        template, scheduler and site scripts. """
+        template = os.path.join(self.site, 'scripts', 'lsf.txt')
+        self.write(template, '#BSUB -q {queue_name}\n#BSUB -M {mem}\n{gpu_line}\n'
+                             'echo ${HOME} {undefined}\n{command}\n')
+        check = ProcessingConfig.check_queue
+        r = check({'name': 'q', 'template': template, 'submit': 'bsub < {job_script}',
+                   'cancel': 'bkill {job_id}', 'gpu_line': '--gres={gpu_count}',
+                   'cores_per_gpu': 0, 'extra': 1,
+                   'params': [{'name': 'mem'}, {'name': 'queue_name', 'default': 'x'},
+                              {'name': 'mem', 'default': 1},
+                              {'name': 'gpu', 'default': 'v', 'choices': ['a']}]})
+        self.assertEqual(r['scheduler'], 'lsf')
+        self.assertEqual(r['scripts'], {'template': 'lsf.txt'})
+        sources = {p['name']: p['source'] for p in r['placeholders']}
+        self.assertEqual(sources, {'queue_name': 'builtin', 'mem': 'param', 'gpu_line': 'builtin',
+                                   'HOME': 'unknown', 'undefined': 'unknown', 'command': 'builtin'})
+        by = {}
+        for i in r['issues']:
+            by.setdefault(i['field'], []).append((i['status'], i['message']))
+        self.assertIn('extra', by)
+        self.assertEqual(by['gpu_line'][0][0], 'error')
+        self.assertEqual(by['cores_per_gpu'][0][0], 'error')
+        self.assertTrue(any('more than once' in m for _, m in by['params.mem']))
+        self.assertTrue(any('no default' in m for _, m in by['params.mem']))
+        self.assertEqual(by['params.queue_name'][0][0], 'warning')
+        self.assertTrue(any('not one of the choices' in m for _, m in by['params.gpu']))
+        messages = ' '.join(m for _, m in by['template.file'])
+        self.assertIn('{undefined}', messages)
+        self.assertIn('${{HOME}}', messages)
+        self.assertEqual(check({'name': 'None'})['issues'], [])
+        self.assertEqual(check({'name': 'None'})['scheduler'], 'local')
+        r = check({'name': 'q', 'template': template, 'submit': 'sbatch {job_script}',
+                   'cancel': 'scancel'})
+        self.assertEqual(r['scheduler'], 'slurm')
+        self.assertTrue(any(i['field'] == 'cancel' and i['status'] == 'warning'
+                            for i in r['issues']))
 
     def test_files(self):
         script = os.path.join(self.site, 'scripts', 'run.sh')
