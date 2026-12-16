@@ -919,6 +919,216 @@ class ProcessingConfig:
                          'checks': checks})
         return rows
     
+    # Sections of the config shown by layer (get_config_view); other keys
+    # are 'settings'
+    VIEW_SECTIONS = ('jobs', 'programs', 'queues', 'packages', 'settings')
+
+    @classmethod
+    def _view_rows(cls, config, layer, merged, queue_rows):
+        """ Rows of each section of a layer's config (see get_config_view):
+        name, value (launcher, prefixes...), details, flags, origin,
+        status, status_label and find (regex of the entry in the JSON).
+        The status of a site or built-in entry is the one of the merged
+        entry, when there is one. """
+        sections = {s: [] for s in cls.VIEW_SECTIONS}
+        merged = merged or {}
+        site = None if layer == BUILTIN else (cls._config or {})
+
+        def _origin(section, name):
+            if layer == BUILTIN:
+                return BUILTIN
+            if section == 'settings':
+                in_builtin = name in (cls._builtin or {})
+                in_site = name in (site or {})
+                return ('builtin+site' if in_builtin and in_site
+                        else SITE if in_site else BUILTIN)
+            return cls.get_origin(section, name) or (
+                SITE if layer == SITE else BUILTIN)
+
+        def _key_find(name):
+            return '"%s"\\s*:' % re.escape(name)
+
+        def _name_find(name):
+            return '"name"\\s*:\\s*"%s"' % re.escape(str(name))
+
+        def _row(section, name, value, find, origin, status='ok',
+                 status_label='OK', details='', flags=None):
+            sections[section].append({
+                'name': name, 'value': value, 'details': details,
+                'flags': flags or [], 'origin': origin, 'status': status,
+                'status_label': status_label, 'find': find})
+
+        for name, conf in (config.get('jobs') or {}).items():
+            if conf is None:
+                _row('jobs', name, '', _key_find(name), 'removed',
+                     'ok', 'Removed', 'Removed by the site config.')
+                continue
+            mconf = merged.get('jobs', {}).get(name) or conf
+            info = (cls.get_launcher_info(mconf) if mconf.get('launcher')
+                    else {'display': '', 'status': 'error',
+                          'status_label': 'Missing launcher'})
+            flags = []
+            if not mconf.get('visible', True):
+                flags.append('hidden')
+            if mconf.get('package'):
+                flags.append(f"package: {mconf['package']}")
+            status, label = info['status'], info['status_label']
+            details = conf.get('label', '')
+            if layer == SITE and 'launcher' not in conf:
+                details = ', '.join(f'{k}: {json.dumps(v)}' for k, v in conf.items())
+            if status == 'ok' and layer != SITE:
+                form = (cls.get_job_form_file(name) if layer != BUILTIN else
+                        os.path.join(cls.get_forms_dir(), f'{name}.json'))
+                if not os.path.exists(form):
+                    status, label = 'warning', 'No form'
+            # emwrap modules run through the EMWRAP program: show the module
+            launcher = mconf.get('launcher', '')
+            value = launcher if launcher.startswith('emwrap.') else info['display']
+            _row('jobs', name, value, _key_find(name),
+                 _origin('jobs', name), status, label, details, flags)
+
+        for name, conf in (config.get('programs') or {}).items():
+            info = cls.get_launcher_info(conf or {})
+            extra = ', '.join(f'{k}: {v}' for k, v in (conf or {}).items()
+                              if k != 'launcher')
+            _row('programs', name, info['display'], _key_find(name),
+                 _origin('programs', name), info['status'],
+                 info['status_label'], extra)
+
+        for queue in config.get('queues') or []:
+            name = queue.get('name')
+            qrow = queue_rows.get(name)
+            status, label, details = 'ok', 'OK', ''
+            if name == 'None':
+                details = 'Jobs run on the machine of the project.'
+            elif qrow:
+                bad = [c for c in qrow['checks'] if c['status'] != 'ok']
+                if bad:
+                    status = 'error' if any(c['status'] == 'error' for c in bad) else 'warning'
+                    label = bad[0]['status_label']
+                    details = '; '.join(f"{c['key']}: {c['status_label']}" for c in bad)
+            value = ', '.join(cls._display_path(queue[k].split()[0])
+                              for k in ('template', 'submit') if queue.get(k))
+            _row('queues', name, value, _name_find(name),
+                 _origin('queues', name), status, label, details)
+
+        for package in config.get('packages') or []:
+            name = package.get('name')
+            _row('packages', name, ', '.join(package.get('prefixes') or []),
+                 _name_find(name), _origin('packages', name))
+
+        unresolved = cls._unresolved if layer != BUILTIN else set()
+        for key, value in config.items():
+            if key in cls.VIEW_SECTIONS:
+                continue
+            text = value if isinstance(value, str) else json.dumps(value)
+            status, label, details = 'ok', 'OK', ''
+            if names := sorted(n for n in unresolved
+                               if re.search(r'\$\{?%s\b' % re.escape(n), text)):
+                status, label = 'warning', 'Unresolved'
+                details = f"Not defined: {', '.join(names)}"
+            _row('settings', key, text, _key_find(key), _origin('settings', key),
+                 status, label, details)
+        return sections
+
+    @classmethod
+    def get_config_view(cls):
+        """ The config by layers, for the EMhub configuration page. Returns
+        'environment' (rows: label, value, status, status_label, details)
+        and 'layers': effective (merged), builtin and site, each with id,
+        file, text (the JSON as written, the merged one for effective),
+        error (and error_line), inline (legacy EMWRAP_CONFIG) and the rows
+        of each section (see _view_rows). It does not raise: a site config
+        that does not parse gives its error and no effective layer. """
+        site_file = cls.get_site_config_file()
+        inline = cls.is_inline_config()
+        env_value = os.environ.get('EMWRAP_CONFIG', '').strip()
+        environment = [
+            {'label': 'EMWRAP_CONFIG',
+             'value': site_file or ('Inline JSON (legacy)' if inline else 'Not set'),
+             'status': 'ok' if site_file else 'warning',
+             'status_label': 'Site file' if site_file else ('Legacy' if inline else 'Unset'),
+             'details': ('Read when EMhub starts; the file itself is reloaded '
+                         'when it changes.' if site_file else
+                         'Changes need a restart: create a site config file '
+                         'from it.' if inline else
+                         'Only the built-in config is used.')},
+            {'label': 'EMH_HOME', 'value': os.environ.get('EMH_HOME', ''),
+             'status': 'ok', 'status_label': 'Set' if os.environ.get('EMH_HOME') else 'Unset',
+             'details': 'Installation folder (emh script, emwrap.bashrc).'},
+            {'label': 'SCRIPTS', 'value': cls.get_scripts_dir() or '',
+             'status': 'ok' if cls.get_scripts_dir() else 'warning',
+             'status_label': 'Set' if cls.get_scripts_dir() else 'Unset',
+             'details': 'Scripts folder of the installation.'},
+        ]
+
+        def _text(path):
+            try:
+                with open(path) as f:
+                    return f.read()
+            except OSError:
+                return ''
+
+        def _mtime(path):
+            try:
+                return os.path.getmtime(path)
+            except OSError:
+                return None
+
+        def _error_line(error):
+            m = re.search(r'line (\d+) column (\d+)', error or '')
+            return int(m.group(1)) if m else None
+
+        builtin = {'id': BUILTIN, 'file': _BUILTIN_CONFIG_FILE,
+                   'text': _text(_BUILTIN_CONFIG_FILE),
+                   'mtime': _mtime(_BUILTIN_CONFIG_FILE), 'error': None}
+        site = {'id': SITE, 'file': site_file, 'inline': inline, 'error': None,
+                'mtime': _mtime(site_file) if site_file else None,
+                'text': (_text(site_file) if site_file else
+                         json.dumps(json.loads(env_value), indent=4)
+                         if inline and cls._is_json(env_value) else env_value)}
+        effective = {'id': 'effective', 'file': None, 'error': None, 'text': ''}
+
+        merged = None
+        try:
+            builtin_conf = cls._load_builtin()
+        except Exception as e:
+            builtin_conf, builtin['error'] = {}, str(e)
+        try:
+            site_conf = cls._load_site()
+            merged = cls._get_config()
+        except Exception as e:
+            site_conf, site['error'] = {}, str(e)
+            effective['error'] = ("The site config has an error, fix it to see "
+                                  "the merged config.")
+        for layer in (builtin, site):
+            layer['error_line'] = _error_line(layer['error'])
+
+        queue_rows = {}
+        if merged is not None:
+            try:
+                queue_rows = {r['name']: r for r in cls.get_queue_rows()}
+            except Exception:
+                pass
+            effective['text'] = json.dumps(merged, indent=4)
+            effective['sections'] = cls._view_rows(merged, 'effective', merged, queue_rows)
+        else:
+            effective['sections'] = {s: [] for s in cls.VIEW_SECTIONS}
+        builtin['sections'] = cls._view_rows(builtin_conf, BUILTIN, merged, queue_rows)
+        site['sections'] = cls._view_rows(site_conf, SITE, merged, queue_rows)
+        site['unresolved'] = sorted(cls._unresolved) if merged is not None else []
+
+        return {'environment': environment,
+                'layers': [effective, builtin, site]}
+
+    @staticmethod
+    def _is_json(text):
+        try:
+            json.loads(text)
+            return True
+        except Exception:
+            return False
+
     @classmethod
     def check_config(cls):
         """ Check if the current configuration is valid. """

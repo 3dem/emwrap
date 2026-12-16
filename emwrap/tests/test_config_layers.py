@@ -244,5 +244,59 @@ class TestConfigLayers(unittest.TestCase):
         self.assertEqual(len(report['layer_rows']), len(rows))
 
 
+    def test_config_view(self):
+        self._write(self.site_file, {
+            'programs': {'X': {'launcher': '/bin/ls'}},
+            'jobs': {'emw-maskseg': {'visible': False}, 'emw-mask-draw': None,
+                     'sj-new': {'launcher': '/bin/ls', 'label': 'New'}},
+            'scratch': '/scratch/$NOT_A_DEFINED_VAR_Y'})
+        view = ProcessingConfig.get_config_view()
+        effective, builtin, site = view['layers']
+        self.assertEqual([l['id'] for l in view['layers']], ['effective', 'builtin', 'site'])
+        self.assertIsNone(effective['error'])
+        self.assertEqual(site['file'], self.site_file)
+        self.assertIsNone(json.loads(site['text'])['jobs']['emw-mask-draw'])
+
+        def rows(layer, section):
+            return {r['name']: r for r in layer['sections'][section]}
+
+        jobs = rows(effective, 'jobs')
+        self.assertEqual(jobs['emw-maskseg']['origin'], 'builtin+site')
+        self.assertIn('hidden', jobs['emw-maskseg']['flags'])
+        self.assertEqual(jobs['emw-maskseg']['value'], 'emwrap.maskseg.maskseg')
+        self.assertEqual(jobs['sj-new']['origin'], 'site')
+        self.assertEqual(jobs['emw-import-ts']['origin'], 'builtin')
+        self.assertNotIn('emw-mask-draw', jobs)
+        site_jobs = rows(site, 'jobs')
+        self.assertEqual(site_jobs['emw-mask-draw']['origin'], 'removed')
+        self.assertEqual(site_jobs['emw-maskseg']['details'], 'visible: false')
+        self.assertIn('emw-mask-draw', rows(builtin, 'jobs'))
+        self.assertEqual(rows(effective, 'programs')['X']['status'], 'ok')
+        scratch = rows(effective, 'settings')['scratch']
+        self.assertEqual((scratch['origin'], scratch['status']), ('site', 'warning'))
+        self.assertIn('job_aliases', rows(builtin, 'settings'))
+        self.assertEqual(site['unresolved'], ['NOT_A_DEFINED_VAR_Y'])
+        self.assertEqual(json.loads(effective['text'])['jobs']['sj-new']['label'], 'New')
+
+        # A broken site file: its error (with the line), no merged layer
+        self._write(self.site_file, '{\n  "jobs": {\n    "x": \n}')
+        effective, builtin, site = ProcessingConfig.get_config_view()['layers']
+        self.assertIn('Invalid JSON', site['error'])
+        self.assertEqual(site['error_line'], 4)
+        self.assertIn('"jobs"', site['text'])
+        self.assertIsNotNone(effective['error'])
+        self.assertEqual(effective['sections']['jobs'], [])
+        self.assertTrue(builtin['sections']['jobs'])
+
+        # The legacy inline JSON
+        self._setEnv(json.dumps({'programs': {'X': {'launcher': '/bin/ls'}}}))
+        view = ProcessingConfig.get_config_view()
+        site = view['layers'][2]
+        self.assertTrue(site['inline'])
+        self.assertIsNone(site['file'])
+        self.assertEqual(json.loads(site['text'])['programs']['X']['launcher'], '/bin/ls')
+        self.assertEqual(view['environment'][0]['status_label'], 'Legacy')
+
+
 if __name__ == '__main__':
     unittest.main()
