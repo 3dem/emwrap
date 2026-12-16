@@ -39,6 +39,8 @@ import subprocess
 from emtools.utils import Path
 
 from .config import ProcessingConfig, BUILTIN, SITE, CONFIG_FILE_NAME
+from .config_check import check_queue, launcher_info
+from .config_view import file_folders
 
 HISTORY_DIR = '.history'
 HISTORY_KEEP = 20  # backups kept per file
@@ -254,12 +256,12 @@ class SiteConfigEditor:
             ProcessingConfig._unresolved, ProcessingConfig._origins = saved
 
         warnings = result['warnings']
-        # Queues, field by field (ProcessingConfig.check_queue): errors
+        # Queues, field by field (config_check.check_queue): errors
         # refuse the save, warnings (files, programs) do not
         result['queues'] = {}
         for queue in expanded.get('queues') or []:
             qname = queue.get('name')
-            check = ProcessingConfig.check_queue(queue)
+            check = check_queue(queue)
             result['queues'][qname] = check
             for i in check['issues']:
                 msg = f"queues: {qname}: {i['message']}"
@@ -275,7 +277,7 @@ class SiteConfigEditor:
                 launcher = mconf['launcher']
                 if launcher.startswith('emwrap.'):
                     continue  # resolved with the programs, at run time
-                info = ProcessingConfig.get_launcher_info(mconf)
+                info = launcher_info(mconf)
                 if info['status'] != 'ok':
                     warnings.append(f"{section}: {name}: {info['status_label']} "
                                     f"({info['program'] or launcher})")
@@ -394,7 +396,7 @@ class SiteConfigEditor:
     @classmethod
     def _site_file_path(cls, kind, name):
         """ Path of a site form, workflow or script (checked name). """
-        folder = ProcessingConfig._file_folders().get((SITE, kind))
+        folder = file_folders().get((SITE, kind))
         if not folder:
             raise Exception(f"No site folder for {kind} files "
                             f"(EMWRAP_CONFIG must be the path of a file).")
@@ -442,7 +444,7 @@ class SiteConfigEditor:
         """ Copy a built-in file to the site folder: a script template
         (without .template; .sh made executable) or a form or workflow (a
         site copy, used instead of the built-in one). """
-        src = os.path.join(ProcessingConfig._file_folders()[(BUILTIN, kind)],
+        src = os.path.join(file_folders()[(BUILTIN, kind)],
                            os.path.basename(str(name or '')))
         if not os.path.isfile(src):
             raise Exception(f"Built-in file not found: {name}")

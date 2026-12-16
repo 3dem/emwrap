@@ -11,7 +11,12 @@ import tempfile
 import unittest
 import unittest.mock
 
+import contextlib
+import io
+
 from emwrap.base.config import ProcessingConfig
+from emwrap.base import config_cli
+from emwrap.base.config_view import get_config_view, read_layer_file
 
 
 class TestConfigLayers(unittest.TestCase):
@@ -218,30 +223,47 @@ class TestConfigLayers(unittest.TestCase):
     def test_check_config(self):
         self._write(self.site_file, {'programs': {'X': {'launcher': '/bin/ls'}},
                                      'jobs': {'emw-maskseg': {'visible': False}}})
-        with unittest.mock.patch('sys.stdout'):
-            ProcessingConfig.check_config()  # valid
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            config_cli.check_config()  # valid
+        out = out.getvalue()
+        for title in ('CONFIG LAYERS', 'SITE ENTRIES', 'FILES', 'JOBS', 'PROGRAMS', 'QUEUES'):
+            self.assertIn(title, out)
+        self.assertRegex(out, r'emw-maskseg\s+overrides built-in')
         self.assertEqual(ProcessingConfig.get_origin('jobs', 'emw-maskseg'), 'builtin+site')
 
         self._write(os.path.join(self.site, 'forms', 'emw-import-ts.json'), '{')
         self._write(os.path.join(self.site, 'forms', 'no-such-job.json'), '{}')
         with unittest.mock.patch('sys.stdout'):
             with self.assertRaisesRegex(Exception, '2 error') as cm:
-                ProcessingConfig.check_config()
+                config_cli.check_config()
         self.assertIn('Invalid JSON', str(cm.exception))
         self.assertIn('no job with id no-such-job', str(cm.exception))
 
-        # The same in the rows of the reports (EMhub config page)
-        rows = {(r['kind'], r['name']): r for r in ProcessingConfig.get_layer_rows()}
-        self.assertEqual(rows[('layer', 'site')]['value'], self.site_file)
-        self.assertEqual(rows[('layer', 'builtin')]['status'], 'ok')
-        self.assertEqual(rows[('entry', 'emw-maskseg')]['status_label'], 'Overrides built-in')
-        self.assertEqual(rows[('entry', 'X')]['section'], 'programs')
-        self.assertEqual(rows[('form', 'emw-import-ts.json')]['status'], 'error')
-        self.assertIn('no job', rows[('form', 'no-such-job.json')]['details'])
-        report = ProcessingConfig.get_config_report()
-        jobs = {r['name']: r for r in report['job_rows']}
-        self.assertEqual(jobs['emw-maskseg']['origin'], 'builtin+site')
-        self.assertEqual(len(report['layer_rows']), len(rows))
+        # The check prints the view of the EMhub configuration page
+        effective, builtin, site = get_config_view()['layers']
+        self.assertEqual(site['file'], self.site_file)
+        rows = {(s, r['name']): r for s, rs in site['sections'].items() for r in rs}
+        self.assertEqual(rows[('jobs', 'emw-maskseg')]['origin'], 'builtin+site')
+        self.assertEqual(rows[('programs', 'X')]['origin'], 'site')
+        self.assertEqual(rows[('files', 'emw-import-ts.json')]['status'], 'error')
+        self.assertIn('no job', rows[('files', 'no-such-job.json')]['details'])
+
+        # A queue that can not submit is an error too (a save refuses it),
+        # a missing program only a warning (it depends on the machine)
+        os.remove(os.path.join(self.site, 'forms', 'emw-import-ts.json'))
+        os.remove(os.path.join(self.site, 'forms', 'no-such-job.json'))
+        self._write(self.site_file, {'programs': {'X': {'launcher': '/no/such/x.sh'}},
+                                     'queues': [{'name': 'None'}, {
+                                         'name': 'q', 'template': '/no/such/t.txt',
+                                         'submit': 'bsub', 'cancel': 'bkill {job_id}'}]})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            with self.assertRaisesRegex(Exception, '1 error') as cm:
+                config_cli.check_config()
+        self.assertIn("queues: q: 'submit' must use {job_script}", str(cm.exception))
+        self.assertIn('File not found: /no/such/t.txt', out.getvalue())
+        self.assertIn('Missing executable', out.getvalue())
 
 
     def test_config_view(self):
@@ -250,7 +272,7 @@ class TestConfigLayers(unittest.TestCase):
             'jobs': {'emw-maskseg': {'visible': False}, 'emw-mask-draw': None,
                      'sj-new': {'launcher': '/bin/ls', 'label': 'New'}},
             'scratch': '/scratch/$NOT_A_DEFINED_VAR_Y'})
-        view = ProcessingConfig.get_config_view()
+        view = get_config_view()
         effective, builtin, site = view['layers']
         self.assertEqual([l['id'] for l in view['layers']], ['effective', 'builtin', 'site'])
         self.assertIsNone(effective['error'])
@@ -280,7 +302,7 @@ class TestConfigLayers(unittest.TestCase):
 
         # A broken site file: its error (with the line), no merged layer
         self._write(self.site_file, '{\n  "jobs": {\n    "x": \n}')
-        effective, builtin, site = ProcessingConfig.get_config_view()['layers']
+        effective, builtin, site = get_config_view()['layers']
         self.assertIn('Invalid JSON', site['error'])
         self.assertEqual(site['error_line'], 4)
         self.assertIn('"jobs"', site['text'])
@@ -290,7 +312,7 @@ class TestConfigLayers(unittest.TestCase):
 
         # The legacy inline JSON
         self._setEnv(json.dumps({'programs': {'X': {'launcher': '/bin/ls'}}}))
-        view = ProcessingConfig.get_config_view()
+        view = get_config_view()
         site = view['layers'][2]
         self.assertTrue(site['inline'])
         self.assertIsNone(site['file'])
@@ -315,7 +337,7 @@ class TestConfigLayers(unittest.TestCase):
         def scripts_of(layer):
             return {r['name']: r for r in layer['sections']['files'] if r['kind'] == 'script'}
 
-        effective, builtin, site = ProcessingConfig.get_config_view()['layers']
+        effective, builtin, site = get_config_view()['layers']
         used = scripts_of(effective)
         self.assertEqual(set(used), {'aretomo2.sh', 'ctffind5.sh', 'helper.txt'})
         self.assertEqual(scripts_of(site).keys(), used.keys())
@@ -334,7 +356,7 @@ class TestConfigLayers(unittest.TestCase):
         self.assertEqual(tpl['aretomo3.sh.template']['status_label'], 'Not copied')
 
         # Reading them: only from those folders
-        read = ProcessingConfig.read_layer_file
+        read = read_layer_file
         self.assertIn('changed', read('script', 'site', 'ctffind5.sh')['text'])
         self.assertTrue(read('script', 'builtin', 'aretomo2.sh.template')['text'])
         for name in ('../emwrap_config.json', '.hidden', ''):

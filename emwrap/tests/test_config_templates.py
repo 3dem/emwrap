@@ -15,6 +15,7 @@ import contextlib
 import io
 
 from emwrap.base.config import ProcessingConfig, CONFIG_FILE_NAME
+from emwrap.base.config_check import check_queue
 from emwrap.tomo.__main__ import EMhubTomo
 
 
@@ -79,9 +80,9 @@ class TestConfigTemplates(unittest.TestCase):
                 queue = ProcessingConfig.get_queue('cryo')
                 self.assertEqual(queue['template'],
                                  os.path.join(home, 'scripts', 'lsf_template.txt'))
-                self.assertTrue(all(c['status'] == 'ok'
-                                    for row in ProcessingConfig.get_queue_rows()
-                                    for c in row['checks'] if c['key'] == 'template'))
+                self.assertFalse([i for q in ProcessingConfig.get_queues()
+                                  for i in check_queue(q)['issues']
+                                  if i['field'] == 'template.file'])
 
             # An existing site file is not overwritten: only the programs it
             # does not define (e.g. new in a release) and the queues when it

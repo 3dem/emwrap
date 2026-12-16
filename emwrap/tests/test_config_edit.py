@@ -13,6 +13,7 @@ import unittest
 import unittest.mock
 
 from emwrap.base.config import ProcessingConfig
+from emwrap.base.config_check import check_queue
 from emwrap.base.config_edit import SiteConfigEditor as E, file_sig
 
 
@@ -133,12 +134,12 @@ class TestConfigEdit(unittest.TestCase):
             E.update_entry('programs', 'NOPE', None, self.sig(), delete=True)
 
     def test_check_queue(self):
-        """ ProcessingConfig.check_queue: issues by field, placeholders of the
+        """ config_check.check_queue: issues by field, placeholders of the
         template, scheduler and site scripts. """
         template = os.path.join(self.site, 'scripts', 'lsf.txt')
         self.write(template, '#BSUB -q {queue_name}\n#BSUB -M {mem}\n{gpu_line}\n'
                              'echo ${HOME} {undefined}\n{command}\n')
-        check = ProcessingConfig.check_queue
+        check = check_queue
         r = check({'name': 'q', 'template': template, 'submit': 'bsub < {job_script}',
                    'cancel': 'bkill {job_id}', 'gpu_line': '--gres={gpu_count}',
                    'cores_per_gpu': 0, 'extra': 1,

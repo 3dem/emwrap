@@ -28,6 +28,7 @@ from emtools.utils import Color, Path
 
 from emwrap.base import ProcessingConfig
 from emwrap.base.config import CONFIG_FILE_NAME
+from emwrap.base import config_cli
 
 
 # Fixed location of the emhub instance used by 'emh --run'.
@@ -57,7 +58,7 @@ class EMhubTomo:
             'export:FILE'   -> write the inline EMWRAP_CONFIG JSON to FILE
         """
         if action == 'list':
-            ProcessingConfig.print_config()
+            config_cli.print_config()
 
         elif action in ('list:builtin', 'list:site'):
             layer = (ProcessingConfig.get_builtin_config() if action == 'list:builtin'
@@ -73,7 +74,7 @@ class EMhubTomo:
             print(f"Use it with: export EMWRAP_CONFIG={path}")
 
         elif action == 'check':
-            ProcessingConfig.check_config()
+            config_cli.check_config()
             print(Color.green("Configuration is valid."))
 
         elif action.startswith('form:'):
