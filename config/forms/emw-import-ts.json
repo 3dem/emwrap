@@ -83,21 +83,21 @@
             "params": [
                 {
                     "name": "wait.timeout",
-                    "label": "Wait time for new files",
+                    "label": "Wait time for new files (s)",
                     "default": 1,
-                    "help": "Wait time (in minutes) after which, if no new files are found, the import will stop."
+                    "help": "Wait time (in seconds) after which, if no new files are found, the import will stop. For streaming, use a value longer than the gap between finished tilt series (e.g. 3600)."
                 },
                 {
                     "name": "wait.file_change",
-                    "label": "File change wait time",
+                    "label": "File change wait time (s)",
                     "default": 1,
-                    "help": "Wait this time (in minutes) without modifications in a file to report as new."
+                    "help": "Wait this time (in seconds) without modifications in a file to report as new. Currently not used for mdoc files: an mdoc is reported once it has not been modified for 1 minute."
                 },
                 {
                     "name": "wait.sleep",
-                    "label": "Sleep time between checks",
+                    "label": "Sleep time between checks (s)",
                     "default": 1,
-                    "help": "Sleep this time (in minutes) after not files are found to check again."
+                    "help": "Sleep this time (in seconds) after no new files are found to check again."
                 }
             ]
         }

@@ -156,8 +156,10 @@ class WarpOTF(WarpBasePipeline):
     def _checkTsAlign(self, step, tsName):
         files = [step.alignedTS(tsName), *step.alignmentFiles(tsName)]
         if missing := [fn for fn in files if not os.path.exists(fn)]:
-            raise Exception(f"WarpTsAlign: missing alignment output for "
-                            f"TS {tsName}: {', '.join(missing)}")
+            reason = step.alignmentError(tsName)
+            reason = f"{reason}. " if reason else ""
+            raise Exception(f"WarpTsAlign: alignment failed for TS {tsName}: "
+                            f"{reason}Missing output: {', '.join(missing)}")
 
     def _checkCtfRec(self, step, tsName):
         recPath = step.join(step.TS, 'reconstruction')

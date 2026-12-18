@@ -15,6 +15,7 @@
 # **************************************************************************
 
 import os
+import re
 import shutil
 import numpy as np
 from collections import defaultdict
@@ -50,6 +51,33 @@ class WarpBasePipeline(ProcessingPipeline):
                                 'particleseries', 'frames')
     WARP_PARTICLES_STAR = 'warp_particles.star'
     WARP_FOLDERS = [FS, TS, TM]
+
+    # Known failures of the alignment programs (AreTomo2/3, IMOD) found in
+    # the Warp log of each tilt series (warp_tiltseries/logs/<ts>.log),
+    # (pattern in lower case, explanation), checked in this order
+    ALIGNMENT_ERRORS = [
+        ('no kernel image is available for execution on the device',
+         "the alignment program was not compiled for this GPU architecture "
+         "(e.g. AreTomo2 builds only support GPUs up to Ampere, not "
+         "Blackwell RTX PRO 6000): use AreTomo3 for the alignment or run "
+         "on a queue with supported GPUs"),
+        ('out of memory',
+         "the alignment program ran out of GPU memory: reduce the "
+         "processes per device or use a larger alignment pixel size"),
+        ('no cuda-capable device',
+         "no GPU was available to the alignment program"),
+        ('command not found',
+         "the alignment program could not be found: check its launcher"),
+        ('no such file or directory',
+         "a file needed by the alignment program could not be found: "
+         "check its launcher"),
+        ('core dumped',
+         "the alignment program crashed"),
+        ('assertion',
+         "the alignment program crashed"),
+        ('could not find',
+         "the alignment program did not write its output"),
+    ]
 
     INPUTS = {
         'fs': FS,
@@ -689,7 +717,32 @@ class WarpBasePipeline(ProcessingPipeline):
 
     def alignedTS(self, tsName):
         return self.join(self.TS, 'tiltstack', tsName, f"{tsName}_aligned.mrc")
-    
+
+    def alignmentLog(self, tsName):
+        """ Warp log of the alignment program run for this tilt series. """
+        return self.join(self.TS, 'logs', f'{tsName}.log')
+
+    def alignmentError(self, tsName):
+        """ Explain why the alignment of a tilt series failed, from the
+        known errors (ALIGNMENT_ERRORS) found in its Warp log.
+
+        Returns:
+            A message with the explanation and the log line found, or
+            None if the log does not exist or has no known error.
+        """
+        logFile = self.alignmentLog(tsName)
+        if not os.path.exists(logFile):
+            return None
+        with open(logFile, errors='replace') as f:
+            lines = [line.strip() for line in f]
+        for pattern, explanation in self.ALIGNMENT_ERRORS:
+            for line in lines:
+                if pattern in line.lower():
+                    # Remove the Warp timestamp at the start of the line
+                    msg = re.sub(r'^\d{4}-\d\d-\d\d [\d:.]+\s*', '', line)
+                    return f"{explanation} ('{msg}' in {logFile})"
+        return None
+
     def parseAlignmentParams(self, tsDict, ps):
         """ Parse AreTomo alignment parameters from .st.aln into Relion convention. """
         tsName = tsDict['rlnTomoName']     
@@ -780,6 +833,8 @@ class WarpBasePipeline(ProcessingPipeline):
         dims = None
         if not ok:
             self.log(f"ERROR: Missing expected aligned TS: {tsAligned}")
+            if reason := self.alignmentError(tsName):
+                self.log(f"ERROR: Alignment of TS {tsName} failed: {reason}")
             tsDict.update({
                 'rlnTomoTiltSeriesStarFile': tsStarFile,
                 'rlnTiltSeriesAligned': "None"
