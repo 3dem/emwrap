@@ -115,10 +115,8 @@ class PyTME:
 
         if newCli := self.hasPytmeCli(launcher):
             matchCmd = {'pytme': 'match'}
-            ppCmd = {'pytme': 'postprocess'}
         else:
             matchCmd = {'match_template': ''}
-            ppCmd = {'postprocess': ''}
             template, mask = self._padTemplate(batch, template, mask)
         batch.log(f"pyTME commands: {'pytme match/postprocess (>= 0.3.4)' if newCli else 'match_template/postprocess (0.3.3)'}")
 
@@ -204,31 +202,46 @@ class PyTME:
                 )
             args.update(extra)
 
-        def _call(label, callArgs):
-            """ Run a pyTME command and return its exit code, raising if it
-            fails (batch.execute stores exceptions in batch.error). """
-            batch.info.pop('error', None)
-            returncode = None
-            with batch.execute(label):
-                returncode = batch.call(launcher, callArgs)
-            return returncode
-
-        def _check(label, returncode, outputs=None):
-            ProcessingPipeline.check_execution(
-                label, batch, returncode, outputs=outputs,
-                logfile=batch.join('batch.log'))
-
         # pyTME (>= 0.3.4) sets TMPDIR to --temp-directory, where the shared
         # memory manager creates its Unix socket: a long batch path exceeds
         # the AF_UNIX limit (107 chars) and match fails with an EOFError
         tempDir = self._tempDir(tsName)
         args['--temp-directory'] = tempDir
         try:
-            _check('pytme_match', _call('pytme_match', args), [pickleFn])
+            self._check(batch, 'pytme_match',
+                        self._call(batch, launcher, 'pytme_match', args), [pickleFn])
         finally:
             shutil.rmtree(tempDir, ignore_errors=True)
 
-        # Peak calling, once for each output format
+        self.postprocess(batch, launcher, pickleFn, tomoMask)
+
+    @staticmethod
+    def _call(batch, launcher, label, callArgs):
+        """ Run a pyTME command and return its exit code, raising if it
+        fails (batch.execute stores exceptions in batch.error). """
+        batch.info.pop('error', None)
+        returncode = None
+        with batch.execute(label):
+            returncode = batch.call(launcher, callArgs)
+        return returncode
+
+    @staticmethod
+    def _check(batch, label, returncode, outputs=None):
+        ProcessingPipeline.check_execution(
+            label, batch, returncode, outputs=outputs,
+            logfile=batch.join('batch.log'))
+
+    def postprocess(self, batch, launcher, pickleFn, tomoMask=None):
+        """ Peak calling on the scores of a matching (its pickle file, in
+        the batch folder) with 'pytme postprocess' (or 'postprocess' of
+        pyTME 0.3.3), once for each output format: in the batch 'output'
+        folder, <tsName>_particles_relion5.star, <tsName>_particles_default.star
+        and <tsName>_orientations.tsv. tomoMask: the mask of the tomogram
+        (in the batch folder): the scores outside of it are set to 0. """
+        tsName = batch['tsName']
+        ppArgs = self.args['pytme_postprocess']
+        ppCmd = ({'pytme': 'postprocess'} if self.hasPytmeCli(launcher)
+                 else {'postprocess': ''})
         pixelSize = float(self.acq.pixel_size)
         ppBase = Args({
             **ppCmd,
@@ -260,14 +273,14 @@ class PyTME:
                 '--output-format': fmt
             })
             outFn = f'output/{prefix}.{ext}'
-            returncode = _call(label, cmdArgs)
+            returncode = self._call(batch, launcher, label, cmdArgs)
             if returncode and not batch.error and self._noPeaks(batch):
                 # 'pytme postprocess' exits with an error when no peaks are found,
                 # this tomogram is picked with 0 particles
                 print(f">>> {label}: no peaks found, writing empty {outFn}")
                 self._writeEmpty(batch.join(outFn), fmt)
                 continue
-            _check(label, returncode, [outFn])
+            self._check(batch, label, returncode, [outFn])
 
     @staticmethod
     def _tempDir(tsName):

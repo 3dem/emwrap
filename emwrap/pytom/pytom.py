@@ -118,16 +118,55 @@ class PyTom:
                 )
             args.update(extra)
 
-        def _call(label, callArgs):
-            """ Run a PyTom command and raise if it fails. batch.execute
-            stores exceptions in batch.error instead of raising them, so
-            both the error and the exit code are checked. """
-            batch.info.pop('error', None)
-            returncode = None
-            with batch.execute(label):
-                returncode = batch.call(launcher, callArgs)
-            ProcessingPipeline.check_execution(
-                label, batch, returncode, logfile=batch.join('batch.log'))
+        self._call(batch, launcher, 'pytom_match', args)
+
+        if not (files := fm.glob('*.json')):
+            raise Exception("pytom_match: no output job json file was "
+                            "generated, not running pytom_extract")
+
+        self.extract(batch, launcher, f'output/{os.path.basename(files[0])}')
+
+    @staticmethod
+    def _call(batch, launcher, label, callArgs):
+        """ Run a PyTom command and raise if it fails. batch.execute
+        stores exceptions in batch.error instead of raising them, so
+        both the error and the exit code are checked. """
+        batch.info.pop('error', None)
+        returncode = None
+        with batch.execute(label):
+            returncode = batch.call(launcher, callArgs)
+        ProcessingPipeline.check_execution(
+            label, batch, returncode, logfile=batch.join('batch.log'))
+
+    @staticmethod
+    def extractArgs(subargs):
+        """ Arguments of pytom_extract_candidates.py from the
+        'pytom_extract' params (but the job file): the maximum number of
+        particles, the particle diameter and the cut-off, either a score
+        (-c) or the one of a number of false positives (the program's
+        default is 1). """
+        args = {
+            '-n': subargs['n'],
+            '--particle-diameter': subargs['particle-diameter']
+        }
+        cutoff = subargs.get('cut-off', None)
+        falsePositives = subargs.get('number-of-false-positives', None)
+        if cutoff not in (None, ''):
+            args['--cut-off'] = cutoff
+        elif falsePositives not in (None, ''):
+            args['--number-of-false-positives'] = falsePositives
+        return args
+
+    def extract(self, batch, launcher, jsonFile, extraArgs=None):
+        """ Extract the particles of a matching job (its json file, in the
+        batch folder, next to its score and angle maps) with
+        pytom_extract_candidates.py, once per output: *_particles_default.star
+        (voxels), *_particles_relion5.star (centered Angstroms) and, with
+        the tophat filter, *_particles_tophat.star, in the batch 'output'
+        folder. extraArgs: more arguments for all of them (e.g. the
+        tomogram mask). """
+        fm = FolderManager(batch.join('output'))
+        subargs = self.args['pytom_extract']
 
         def _rename_star(newSuffix):
             """ Rename output star files to avoid overwrite. """
@@ -143,40 +182,27 @@ class PyTom:
                 raise Exception(f"pytom_extract ({newSuffix}): no particles "
                                 f"STAR file was generated")
 
-        _call('pytom_match', args)
+        args = {'pytom_extract_candidates.py': '', '-j': jsonFile}
+        args.update(self.extractArgs(subargs))
+        args.update(extraArgs or {})
 
-        if not (files := fm.glob('*.json')):
-            raise Exception("pytom_match: no output job json file was "
-                            "generated, not running pytom_extract")
-
-        jsonFile = os.path.basename(files[0])
-
-        subargs = self.args['pytom_extract']
-        # pytom_extract arguments
-        args = {
-            'pytom_extract_candidates.py': '',
-            '-j': f'output/{jsonFile}',
-            '-n': subargs['n'],
-            "--particle-diameter": subargs['particle-diameter']
-        }
-
-        _call('pytom_extract', args)
+        self._call(batch, launcher, 'pytom_extract', args)
         _rename_star('default')
 
-        if subargs['tophat-filter']:
+        if subargs.get('tophat-filter', False):
             argsT = dict(args)
             argsT.update({
                 '--tophat-filter': "",
-                '--tophat-connectivity': subargs['tophat-connectivity']
+                '--tophat-connectivity': subargs.get('tophat-connectivity', 1)
             })
-            _call('pytom_extract_tophat', argsT)
+            self._call(batch, launcher, 'pytom_extract_tophat', argsT)
             _rename_star('tophat')
 
         # Run with relion5 compatibility mode
         args.update({
             '--relion5-comp': ""
         })
-        _call('pytom_extract_relion5', args)
+        self._call(batch, launcher, 'pytom_extract_relion5', args)
         _rename_star('relion5')
 
     def argsFromAcq(self, acq):

@@ -37,6 +37,8 @@ class PyTomPipeline(PickingPipeline):
                        'particles_default.star',
                        'particles_relion5.star',
                        'scores.mrc']
+    # The particles of the extraction with the tophat filter, if asked
+    OPTIONAL_SUFFICES = ['particles_tophat.star']
 
     def _createPicker(self, args, gpu):
         args['pytom']['g'] = gpu
