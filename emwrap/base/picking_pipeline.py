@@ -452,8 +452,12 @@ class PickingPipeline(ProcessingPipeline):
             self.log(f"Previously processed tomograms: "
                      f"{Color.cyan(len(self.outTable))}")
         else:
-            extraLabels = ['rlnCoordinatesMetadata', 'rlnParticleNumber']
-            self.outTable = Table(inTable.getColumnNames() + extraLabels)
+            # The input can already have them (e.g. the tomograms of
+            # another picking job, emw-extract-coordinates)
+            inLabels = inTable.getColumnNames()
+            extraLabels = [c for c in ('rlnCoordinatesMetadata', 'rlnParticleNumber')
+                           if c not in inLabels]
+            self.outTable = Table(inLabels + extraLabels)
 
         # Tomograms in tomograms.star or failed_tomograms.star are not
         # picked again, only new ones (remove failed_tomograms.star or
