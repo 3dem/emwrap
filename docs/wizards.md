@@ -49,8 +49,9 @@ The wizards so far:
   (`emwrap/base/score_maps.py`, numpy only, kept in
   `<project>/.emhub/score_maps`) and the counts of any cut-off come from
   that list, so the UI asks for the tomograms one at a time (preview with
-  `analyse`). EMhub also opens it from the `Analyze Results` of the picking
-  jobs, where OK launches the job (see below).
+  `analyse`). EMhub also opens it from the table of the coordinates of the
+  picking jobs (Create subset, with another cut-off), where OK launches the
+  job (see below).
 
 ## Architecture
 
@@ -519,8 +520,11 @@ them) and emflow displays them.
   Not in the counts: the tophat filter of PyTom and the other peak callers
   of pyTME.
 - **Wizard** (`emwrap/base/score_wizards.py`): inputs `coordinates` and the
-  extraction params of the form. `prepare()` lists the tomograms of the
-  picking job (with their pane, mask and whether they have a score map),
+  extraction params of the form, and `tomograms` (the param `tomo_names`,
+  not one of the job: the names of the tomograms a host opens the wizard
+  for, e.g. those selected in a table). `prepare()` lists the tomograms of
+  the input coordinates (those asked for; with their pane, mask and whether
+  they have a score map),
   the cut-off of the job of the input coordinates and the tomograms
   already analysed. Without a cut-off in the form the wizard starts at the
   one of that job: the one of its params or, when its particles go under
@@ -541,10 +545,13 @@ them) and emflow displays them.
   cut-off line; OK sets `false_positives`, `min_score` (one of them, the
   other is emptied), `max_particles`, `particle_diameter` and, for PyTom,
   `gpus` to 1 when empty.
-- **From the results**: the `Analyze Results` of the three job types
-  (EMhub `PickingScoresView`) has the action "Extract coordinates", which
-  opens this wizard and launches the job with its values, in the queue of
-  the picking job.
+- **From the results**: in EMhub the table of the coordinates of these
+  jobs (and of their subsets; `emhub/data/processing/picking_scores.py`)
+  has "Create subset" → "Another score cut-off…", which opens this wizard
+  for the tomograms left checked (`tomo_names`) and launches the job with
+  its values, in the queue of the picking job. With tomograms unchecked,
+  an emw-subset-particles job with the checked ones is launched first and
+  the extraction is scheduled on its coordinates.
 
 ## Tests
 

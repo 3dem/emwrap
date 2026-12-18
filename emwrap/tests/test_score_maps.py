@@ -596,6 +596,33 @@ class TestWizard(_Project):
                          [('TS_01', 3, True, False, 'tomogram'),
                           ('TS_02', 4, True, False, 'tomogram')])
 
+    def test_tomograms(self):
+        # Only the tomograms asked for (e.g. those selected in a table)
+        params = {'input_coordinates': 'ExtractCoordinates/job003/optimisation_set.star'}
+        for names in ('TS_02', ['TS_02'], ' TS_02  other '):
+            _, _, prepared = self._open(dict(params, tomo_names=names))
+            self.assertEqual([t['name'] for t in prepared['data']['tomograms']], ['TS_02'])
+        _, _, prepared = self._open(dict(params, tomo_names=''))
+        self.assertEqual(len(prepared['data']['tomograms']), 2)
+        with self.assertRaisesRegex(WizardError, 'None of the tomograms'):
+            self._open(dict(params, tomo_names='other'))
+        # The tomograms of a subset, with the particles it has
+        self._job('Subset/job005', 'emw-subset-particles', {
+            'input_set': 'ExtractCoordinates/job003/optimisation_set.star'},
+            picks=(4,), names=('TS_02',))
+        t = Table(['rlnTomoName', 'rlnLCCmax'])
+        for score in (0.5, 0.4, 0.3):
+            t.addRowValues('TS_02', score)
+        with StarFile(self._p('Subset/job005/particles.star'), 'w') as sf:
+            sf.writeTable('particles', t)
+        _, _, prepared = self._open({
+            'input_coordinates': 'Subset/job005/optimisation_set.star'})
+        data = prepared['data']
+        self.assertEqual((data['job'], data['input']), ('PyTME/job002', 'Subset/job005'))
+        self.assertEqual([(t['name'], t['picks']) for t in data['tomograms']], [('TS_02', 3)])
+        # The cut-off of the extraction the subset comes from
+        self.assertEqual(prepared['inputs']['false_positives'], 50.0)
+
     def test_preview_and_finalize(self):
         params = {'input_coordinates': 'PyTom/job001/optimisation_set.star'}
         adaptor, wizard, prepared = self._open(params)

@@ -22,11 +22,15 @@ import os
 from .score_maps import (PickingJob, ScoreMapError, FLOOR_FALSE_POSITIVES, PYTOM, PYTME,
                          choice_bool,
                          candidates, loaded_candidates, counts_curve, score_curve,
-                         tomogram_count, job_dir_of, used_settings)
+                         tomogram_count, job_dir_of, job_particle_scores,
+                         used_settings)
 from .wizards import Wizard, WizardAdaptor, WizardError, to_float, to_int
 
 # Particles of the selected tomogram sent to be drawn over it
 MAX_SHOWN = 20000
+# Among the params a host opens the wizard with (not one of the job): the
+# names of the tomograms of the input to show, with spaces between them
+TOMOGRAMS_PARAM = 'tomo_names'
 
 
 class ExtractCoordinatesWizard(Wizard):
@@ -49,7 +53,10 @@ class ExtractCoordinatesWizard(Wizard):
     tomograms are analysed again for it (each list is kept).
 
     Inputs (from the adaptor):
-        coordinates: the coordinates of the picking job (required)
+        coordinates: the coordinates of the picking job, of an
+            emw-extract-coordinates job or of a subset of them (required)
+        tomograms: names of the tomograms of the input to show (a list, or
+            a text with spaces); empty: all of them
         false_positives, min_score: the cut-off
         max_particles: maximum number of particles per tomogram
         diameter: particle diameter (A)
@@ -69,7 +76,8 @@ class ExtractCoordinatesWizard(Wizard):
         false_positives, min_score, max_particles; 'about': it is the one
         its particles show and 'params': the text of the one of its params,
         that they do not follow), floorFalsePositives,
-        tomograms: in the order of the picking job, each one {kind:
+        tomograms: those of the input coordinates (of the 'tomograms'
+        asked for), in the order of the picking job, each one {kind:
         'tomogram' (the host adds the request of its viewer pane), name,
         path, mask, picks (of the input coordinates), analysed, scores (it
         has a score map)}.
@@ -115,24 +123,47 @@ class ExtractCoordinatesWizard(Wizard):
         return settings
 
     def _inputPicks(self, job, inputDir):
-        """ {tomoName: number of particles} of the input coordinates. """
+        """ {tomoName: number of particles} of the input coordinates: of
+        its tomograms (fewer than those of the picking job in a subset),
+        with the particles it has in each one. """
         if inputDir == job.jobDir:
             return {t['name']: t['picks'] for t in job.tomograms()}
         from emtools.metadata import StarFile
         star = self.join(os.path.join(inputDir, 'tomograms.star'))
+        if not os.path.exists(star):
+            return {t['name']: 0 for t in job.tomograms()}
         picks = {}
-        if os.path.exists(star):
-            for row in StarFile.getTableFromFile('global', star, guessType=False):
-                if row is not None:
-                    picks[row.rlnTomoName] = int(float(getattr(row, 'rlnParticleNumber', 0) or 0))
+        for row in StarFile.getTableFromFile('global', star, guessType=False):
+            if row is not None:
+                picks[row.rlnTomoName] = int(float(getattr(row, 'rlnParticleNumber', 0) or 0))
+        # A subset of the particles keeps the counts of its input
+        if PickingJob.extractionJobDir(self.project, inputDir) != inputDir:
+            try:
+                scores = job_particle_scores(self.project, inputDir)
+                picks = {name: len(scores.get(name, ())) for name in picks}
+            except Exception:
+                pass  # e.g. particles without their scores
         return picks
+
+    @staticmethod
+    def _names(value):
+        """ The tomogram names asked for (a list or a text), None: all. """
+        if isinstance(value, str):
+            value = value.split()
+        names = {str(v).strip() for v in (value or []) if str(v).strip()}
+        return names or None
 
     def prepare(self, inputs):
         job, inputDir = self._job(inputs)
         settings = self._settings(job, inputs)
         picks = self._inputPicks(job, inputDir)
+        asked = self._names(inputs.get('tomograms'))
+        if asked is not None and not asked & set(picks):
+            raise WizardError(f"None of the tomograms asked for is in {inputDir}.")
         tomograms, missing = [], []
         for t in job.tomograms():
+            if t['name'] not in picks or (asked is not None and t['name'] not in asked):
+                continue
             scores = job.hasScores(t['name'])
             if not scores:
                 missing.append(t['name'])
@@ -281,6 +312,9 @@ class ExtractCoordinatesAdaptor(WizardAdaptor):
     def toWizard(self, params):
         return {
             'coordinates': params.get('input_coordinates'),
+            # Not a param of the job: the tomograms of the input a host
+            # opens the wizard for (e.g. those selected in a table)
+            'tomograms': params.get(TOMOGRAMS_PARAM),
             'diameter': params.get('particle_diameter'),
             'max_particles': params.get('max_particles'),
             'false_positives': params.get('false_positives'),
