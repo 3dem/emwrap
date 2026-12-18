@@ -14,6 +14,7 @@
 # *
 # **************************************************************************
 
+import json
 import os
 import shutil
 import traceback
@@ -56,6 +57,8 @@ class PickingPipeline(ProcessingPipeline):
     # Expected suffices of the program output files in one batch
     OUTPUT_SUFFICES = ['particles_default.star',
                        'particles_relion5.star']
+    # ... and of those written only with some options: kept if they are there
+    OPTIONAL_SUFFICES = []
 
     PARTICLES_COLUMNS = [
         'rlnTomoName',
@@ -143,10 +146,10 @@ class PickingPipeline(ProcessingPipeline):
             return self.join('Coordinates', f'{tsName}_{s}')
 
         found = {}  # suffix -> batch output file
-        for suffix in self.OUTPUT_SUFFICES:
+        for suffix in list(self.OUTPUT_SUFFICES) + list(self.OPTIONAL_SUFFICES):
             if files := batch.glob(f'output/*_{suffix}'):
                 found[suffix] = files[0]
-            else:
+            elif suffix in self.OUTPUT_SUFFICES:
                 missing.append(suffix)
 
         # tmp absolute path -> final project path
