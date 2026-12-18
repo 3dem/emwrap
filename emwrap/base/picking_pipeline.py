@@ -44,7 +44,8 @@ class PickingPipeline(ProcessingPipeline):
     Each tomogram is picked in its batch folder tmp/<date>_<index>_<tsName>.
     Tomograms that fail are registered as failed (the job continues), with
     their batch folder moved to failed_logs/, and on continue only the
-    tomograms not picked or failed before are picked.
+    tomograms not picked or failed before are picked. A job in which every
+    tomogram failed (none picked) ends as failed, see postrun.
     """
     # Program (EMWRAP_CONFIG['programs'] key), label for the logs and
     # sub-arguments (prefixes of the form params) of the wrapped program
@@ -580,3 +581,22 @@ class PickingPipeline(ProcessingPipeline):
             outputQueue = p.outputQueue
 
         self.addProcessor(outputQueue, self._output)
+
+    def postrun(self):
+        """ The job fails when every tomogram failed (some failed and none
+        is picked, also counting those of the previous runs): a job with
+        some tomograms picked ends well, with the others in
+        failed_tomograms.star. """
+        failed = sorted(self._failedTomoNames())
+        if not failed or self._processedTomoNames():
+            return
+        reasons = self.info.get('failed', {})
+        first = next((t for t in failed if reasons.get(t)), failed[0])
+        reason = reasons.get(first, 'see its log')
+        same = all(reasons.get(t) == reason for t in failed)
+        raise Exception(
+            f"{self.LABEL}: all the tomograms failed ({len(failed)}), none was picked. "
+            f"{'All' if same and len(failed) > 1 else first}: {reason}\n"
+            f"The logs of each tomogram are in {self.join('failed_logs')}. To try "
+            f"them again, remove {self.outFailedStar} (or some of its rows) and "
+            f"continue the job.")
