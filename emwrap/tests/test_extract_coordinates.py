@@ -162,11 +162,11 @@ class TestExtractCoordinates(unittest.TestCase):
         os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
         return path
 
-    def _job(self, jobDir, jobType, params):
+    def _job(self, jobDir, jobType, params, names=NAMES):
         os.makedirs(os.path.join(jobDir, 'Coordinates'))
         RelionStar.write_jobstar(jobType, params, os.path.join(jobDir, 'job.star'))
         t = Table(GLOBAL_COLUMNS)
-        for name in NAMES:
+        for name in names:
             t.addRowValues(name, f'Tomograms/{name}.star', 300, 2.7, 0.1, 2.5, 4,
                            f'Tomograms/{name}.mrc',
                            'Tomograms/mask.mrc' if name == 'TS_01' else 'None', 5)
@@ -248,6 +248,20 @@ class TestExtractCoordinates(unittest.TestCase):
             'ExtractCoordinates/job010/Coordinates/TS_01_particles_tophat.star'))
         for name in ('optimisation_set.star', 'tomograms.star'):
             self.assertTrue(os.path.exists(f'ExtractCoordinates/job010/{name}'))
+
+    def test_pytom_subset(self):
+        # The coordinates of a subset of the picking job: its tomograms
+        # only, from the score maps of the picking job
+        self._pytom()
+        self._job('Subset/job005', 'emw-subset-particles', {
+            'input_set': 'PyTom/job001/optimisation_set.star'}, names=NAMES[1:])
+        job = self._run('Subset/job005/optimisation_set.star', false_positives='4')
+        self.assertEqual(job.picking.jobDir, 'PyTom/job001')
+        self.assertEqual(self._particles('ExtractCoordinates/job010'), {NAMES[1]: 4})
+        calls = self._calls()
+        self.assertEqual(len(calls), 2)
+        for call in calls:
+            self.assertIn(f'{NAMES[1]}_job.json', ' '.join(call))
 
     def test_pytom_score_and_mask(self):
         # The picking job searched inside the masks: so does the extraction

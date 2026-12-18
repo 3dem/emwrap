@@ -167,12 +167,12 @@ class _Project(unittest.TestCase):
     def _p(self, rel):
         return os.path.join(self.root, rel)
 
-    def _job(self, jobDir, jobType, params, picks=(5, 7)):
+    def _job(self, jobDir, jobType, params, picks=(5, 7), names=('TS_01', 'TS_02')):
         os.makedirs(self._p(os.path.join(jobDir, 'Coordinates')), exist_ok=True)
         RelionStar.write_jobstar(jobType, params, self._p(os.path.join(jobDir, 'job.star')))
         t = Table(['rlnTomoName', 'rlnTomoTiltSeriesPixelSize', 'rlnTomoTomogramBinning',
                    'rlnTomoReconstructedTomogram', 'emwTomoMask', 'rlnParticleNumber'])
-        for name, n in zip(('TS_01', 'TS_02'), picks):
+        for name, n in zip(names, picks):
             t.addRowValues(name, ANGPIX / 4, 4, f'Tomograms/{name}.mrc',
                            'Tomograms/TS_01_mask.mrc' if name == 'TS_01' else 'None', n)
         with StarFile(self._p(os.path.join(jobDir, 'tomograms.star')), 'w') as sf:
@@ -246,6 +246,31 @@ class TestPickingJob(_Project):
             sm.PickingJob.fromCoordinates(self.project, 'Other/job004/particles.star')
         with self.assertRaises(sm.ScoreMapError):
             sm.PickingJob.fromCoordinates(self.project, '')
+
+    def test_subset(self):
+        # A subset of an extraction (one of its tomograms): its coordinates
+        # are still those of the picking job, extracted by that extraction
+        self._job('Subset/job005', 'emw-subset-particles', {
+            'input_set': 'ExtractCoordinates/job003/optimisation_set.star'},
+            picks=(4,), names=('TS_02',))
+        chain = sm.PickingJob.jobChain(self.project, 'Subset/job005')
+        self.assertEqual(chain, [('Subset/job005', 'emw-subset-particles'),
+                                 ('ExtractCoordinates/job003', sm.EXTRACT_JOBTYPE),
+                                 ('PyTME/job002', 'emw-pytme')])
+        job = sm.PickingJob.fromCoordinates(self.project, 'Subset/job005/optimisation_set.star')
+        self.assertEqual(job.jobDir, 'PyTME/job002')
+        self.assertEqual(sm.PickingJob.extractionJobDir(self.project, 'Subset/job005'),
+                         'ExtractCoordinates/job003')
+        self.assertEqual(sm.PickingJob.extractionJobDir(self.project, 'PyTME/job002'),
+                         'PyTME/job002')
+        self.assertEqual(job.settingsOf('Subset/job005').false_positives, 50.0)
+        self.assertEqual([t['name'] for t in sm.job_tomograms(self.project, 'Subset/job005')],
+                         ['TS_02'])
+        # A job that reads itself does not hang
+        self._job('Subset/job006', 'emw-subset-particles', {
+            'input_set': 'Subset/job006/optimisation_set.star'})
+        self.assertEqual(sm.PickingJob.matchingJobDir(self.project, 'Subset/job006'),
+                         'Subset/job006')
 
     def test_settings(self):
         job = sm.PickingJob(self.project, 'PyTME/job002')

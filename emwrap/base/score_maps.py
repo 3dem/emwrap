@@ -20,7 +20,9 @@ A picking job keeps, for each tomogram, the score map of the matching
 (Coordinates/<tsName>_scores.mrc with <tsName>_job.json of PyTom,
 Coordinates/<tsName>_match.pickle of pyTME). The particles are the peaks of
 that map above a cut-off, so other sets of coordinates can be made from it
-without repeating the matching (emw-extract-coordinates).
+without repeating the matching (emw-extract-coordinates). The coordinates of
+a subset of that job (emw-subset-particles: some of its tomograms or of its
+particles) are still coordinates of its score maps (PickingJob.jobChain).
 
 This module reads those maps with numpy only (no PyTom or pyTME needed, so
 it also runs in the EMhub server) to answer, without running the programs,
@@ -73,6 +75,12 @@ PROGRAMS = {'emw-pytom': PYTOM, 'emw-pytme': PYTME}
 LABELS = {PYTOM: 'PyTom', PYTME: 'pyTME'}
 # The job that extracts coordinates again from the score maps of those jobs
 EXTRACT_JOBTYPE = 'emw-extract-coordinates'
+# The jobs with some of the coordinates of their input set (a subset of its
+# tomograms or of its particles), and the param with that set
+SUBSET_JOBTYPES = {'emw-subset-particles': 'input_set',
+                   'emw-apply-mask': 'input_set'}
+# The param with the coordinates a job took its own from
+SOURCE_PARAMS = dict(SUBSET_JOBTYPES, **{EXTRACT_JOBTYPE: 'input_coordinates'})
 
 # The candidates go down to the cut-off of this number of false positives
 # (the default cut-off is the one of 1)...
@@ -186,8 +194,9 @@ def job_dir_of(project, path):
 
 
 def job_tomograms(project, jobDir):
-    """ The tomograms of a job with coordinates (a picking job, or an
-    emw-extract-coordinates one), in the order of its tomograms.star:
+    """ The tomograms of a job with coordinates (a picking job, an
+    emw-extract-coordinates one or a subset), in the order of its
+    tomograms.star:
     [{name, tomogram (project path), mask (or None), angpix, picks}]. """
     from .apply_mask import MASK_COLUMN, NO_MASK
     star = project.join(jobDir, 'tomograms.star')
@@ -262,31 +271,52 @@ class PickingJob:
     def fromCoordinates(cls, project, coordinates):
         """ The picking job whose output is this coordinates set (its
         optimisation_set.star, particles.star or tomograms.star). The
-        coordinates of an emw-extract-coordinates job are those of the
-        picking job it extracted them from. """
+        coordinates of an emw-extract-coordinates job, or of a subset of
+        them, are those of the picking job they were extracted from. """
         if not coordinates:
             raise ScoreMapError("Select the coordinates of a template matching job.")
         return cls(project, cls.matchingJobDir(project, job_dir_of(project, coordinates)))
 
     @classmethod
-    def matchingJobDir(cls, project, jobDir):
-        """ The job with the score maps: jobDir, or the picking job that an
-        emw-extract-coordinates job (maybe a chain of them) read. """
-        seen = set()
+    def jobChain(cls, project, jobDir):
+        """ [(job folder, job type)] from jobDir back to the job its
+        coordinates come from: through the emw-extract-coordinates jobs
+        and the subsets (SOURCE_PARAMS) to the first job that is not one
+        of them (the picking job, with the score maps). The type is None
+        for a folder that is not found or can not be read. """
+        chain, seen = [], set()
         while True:
             path = project.join(jobDir)
-            if jobDir in seen or not os.path.isdir(path):
-                return jobDir
+            jobType = source = None
+            if jobDir not in seen and os.path.isdir(path):
+                try:
+                    jobType = cls._jobType(path)
+                    if param := SOURCE_PARAMS.get(jobType):
+                        source = read_job_params(path).get(param)
+                except Exception:
+                    source = None
             seen.add(jobDir)
-            try:
-                if cls._jobType(path) != EXTRACT_JOBTYPE:
-                    return jobDir
-                source = read_job_params(path).get('input_coordinates')
-            except Exception:
-                return jobDir
+            chain.append((jobDir, jobType))
             if not source:
-                return jobDir
+                return chain
             jobDir = job_dir_of(project, source)
+
+    @classmethod
+    def matchingJobDir(cls, project, jobDir):
+        """ The job with the score maps: jobDir, or the picking job that an
+        emw-extract-coordinates job or a subset (maybe a chain of them)
+        took its coordinates from. """
+        return cls.jobChain(project, jobDir)[-1][0]
+
+    @classmethod
+    def extractionJobDir(cls, project, jobDir):
+        """ The job that extracted the coordinates of jobDir: itself (a
+        picking job or an emw-extract-coordinates one) or, for a subset,
+        the job its particles come from. """
+        for folder, jobType in cls.jobChain(project, jobDir):
+            if jobType not in SUBSET_JOBTYPES:
+                return folder
+        return jobDir
 
     def join(self, *paths):
         path = os.path.join(*paths)
@@ -366,7 +396,9 @@ class PickingJob:
     def settingsOf(self, jobDir):
         """ The extraction settings of a job with coordinates from these
         score maps: this job, or an emw-extract-coordinates job (its own
-        values over those of this job, as its pipeline takes them). """
+        values over those of this job, as its pipeline takes them); for a
+        subset, those of the job its particles come from. """
+        jobDir = self.extractionJobDir(self.project, jobDir)
         if jobDir == self.jobDir:
             return self.settings()
         p = dict(read_job_params(self.join(jobDir)))
@@ -1170,7 +1202,9 @@ def used_settings(job, jobDir, scores=None):
     """ (the extraction settings of a job with coordinates from the score
     maps of this picking job, with the cut-off its particles show when it
     is another one; that cut-off, see used_cutoff, or None). scores: of
-    its particles, read if not given. """
+    its particles, read if not given. For a subset: of the job its
+    particles come from (all of them, not those left). """
+    jobDir = job.extractionJobDir(job.project, jobDir)
     settings = job.settingsOf(jobDir)
     if scores is None:
         scores = job_particle_scores(job.project, jobDir)

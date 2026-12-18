@@ -21,8 +21,10 @@ the tomograms if the picking job searched only inside them (to filter a set
 with other masks: emw-apply-mask, emw-subset-particles).
 
 The input is the coordinates (optimisation_set.star) of an emw-pytom or
-emw-pytme job, or of another emw-extract-coordinates job (then the score
-maps are those of the picking job it read). The program is recognised from
+emw-pytme job, of another emw-extract-coordinates job or of a subset of one
+of them (emw-subset-particles): then the score maps are those of the picking
+job the coordinates come from, and the tomograms those of the input (e.g.
+the ones of a subset). The program is recognised from
 the picking job, and its own extraction is run on the score map of each
 tomogram, as the picking job does after the matching:
 
@@ -52,7 +54,8 @@ from emtools.utils import Color, FolderManager
 
 from .picking_pipeline import PickingPipeline
 from .score_maps import (PickingJob, ScoreMapError, PYTOM, PYTME, choice_bool,
-                         pytme_pickle_args, rewrite_pytme_pickle, used_settings)
+                         job_dir_of, pytme_pickle_args, rewrite_pytme_pickle,
+                         used_settings)
 from .wizards import to_bool, to_int
 
 
@@ -206,6 +209,11 @@ class ExtractCoordinatesPipeline(PickingPipeline):
             self.picking = PickingJob.fromCoordinates(project, coordinates)
             tomoStar = os.path.join(self.picking.jobDir, 'tomograms.star')
             self.picking.tomograms()
+            # The tomograms of the input: fewer than those of the picking
+            # job when it is a subset
+            inputStar = os.path.join(job_dir_of(project, coordinates), 'tomograms.star')
+            if os.path.exists(project.join(inputStar)):
+                tomoStar = inputStar
         except ScoreMapError as e:
             raise Exception(f"emw-extract-coordinates: {e}")
         self.PROGRAM = 'PYTOM' if self.picking.program == PYTOM else 'PYTME'
@@ -304,7 +312,8 @@ class ExtractCoordinatesPipeline(PickingPipeline):
 
     def prerun(self):
         s = self.settings
-        self.log(f"Coordinates: {Color.bold(self.inputCoordinates)}")
+        self.log(f"Coordinates: {Color.bold(self.inputCoordinates)} "
+                 f"(tomograms: {self.inTomoStar})")
         self.log(f"Score maps: {Color.bold(self.picking.jobDir)} "
                  f"({self.picking.jobType}, {Color.green(self.picking.label)})")
         source = (" (the one the particles of the picking job show, not the one "

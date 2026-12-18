@@ -490,9 +490,11 @@ them) and emflow displays them.
 ## Example: ExtractCoordinatesWizard
 
 - **Job** (`emwrap/base/extract_coordinates.py`, `emw-extract-coordinates`):
-  the coordinates of a template matching job (emw-pytom or emw-pytme, or
-  another extraction of its score maps: the program is the one of the job
-  with the score maps) extracted again with another cut-off or particle
+  the coordinates of a template matching job (emw-pytom or emw-pytme,
+  another extraction of its score maps or a subset of one of them,
+  emw-subset-particles: the program is the one of the job with the score
+  maps, `PickingJob.jobChain`, and the tomograms those of the input)
+  extracted again with another cut-off or particle
   diameter, without repeating the matching. The particles are taken inside
   the masks of the tomograms if the picking job searched only inside them
   (there is no option for it: other masks are applied to a set with
