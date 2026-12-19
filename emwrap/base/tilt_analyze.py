@@ -32,12 +32,17 @@ class TiltAnalyzePipeline(ProcessingPipeline):
     OTF dashboard shows and the tilt curation job (emw-tilt-curation)
     applies its rule to.
 
-    Input: TiltSeries (motion corrected, before alignment), followed as
-    the job that writes it adds tilt series.  The one exception is Warp
-    OTF's aligned_tilt_series.star (tomo-otf workflow): that job does every
-    step at once, so there is no earlier output to analyze.  For each tilt
-    series, once it is in the input, its jpegs and CTF fit views are
-    completed and its image measures written (<tomoName>_imageqc.json).  When the input job is Warp's, a
+    Input: TiltSeries (motion corrected) or TiltSeriesAligned (the same
+    tilts plus their alignment, which is not used here: e.g. the
+    aligned_tilt_series.star of Warp TS Align, Warp OTF or AreTomo3),
+    followed as the job that writes it adds tilt series.  The tilt
+    averages are an MRC each (Warp, RELION) or the images of the tilt
+    series stack (AreTomo3, 'N@stack'); the CTF fit views are only made
+    for Warp's power spectra.  The tilt curation and the
+    dashboard subsets are made of this input, and tilts cannot be left out
+    of aligned tilt series: to curate, analyze them before alignment.  For
+    each tilt series, once it is in the input, its jpegs and CTF fit views
+    are completed and its image measures written (<tomoName>_imageqc.json).  When the input job is Warp's, a
     background thread also follows its tilt averages and power spectra, so
     the jpegs and CTF views of a tilt are made as soon as Warp writes it,
     before its tilt series is complete.
@@ -88,7 +93,8 @@ class TiltAnalyzePipeline(ProcessingPipeline):
     # The images of one tilt
     # ------------------------------------------------------------------
     def _writeTilt(self, avgPath):
-        """ The jpegs of a tilt average; returns the number written. """
+        """ The jpegs of a tilt average (an MRC or 'N@stack'); returns the
+        number written. """
         n = self.writer.write_tilt(avgPath, tqc.JPEG_SIZE, self.writer.thumbnailsDir)
         if self.medium:
             n += self.writer.write_tilt(avgPath, tqc.MEDIUM_JPEG_SIZE,
@@ -197,7 +203,10 @@ class TiltAnalyzePipeline(ProcessingPipeline):
             table = StarFile.getTableFromFile(tsName, tsStar, guessType=False)
             made = 0
             for row in table:
-                if (avg := getattr(row, 'rlnMicrographName', '')) and os.path.exists(avg):
+                # A tilt average is an MRC, or an image of the tilt series
+                # stack ('N@stack', as AreTomo3 writes them)
+                if ((avg := getattr(row, 'rlnMicrographName', ''))
+                        and os.path.exists(self.writer.source_file(avg))):
                     made += self._writeTilt(avg)
                 if (ps := getattr(row, 'rlnCtfPowerSpectrum', '')) and os.path.exists(ps):
                     made += int(self._writePs(ps))

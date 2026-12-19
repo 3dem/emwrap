@@ -20,11 +20,14 @@ import shutil
 import sys
 import json
 import signal
+import socket
 import traceback
 import threading
 import argparse
 import re
 from collections import defaultdict
+
+import psutil
 
 from emtools.utils import (Process, Color, Pretty, FolderManager, Timer,
                            ResourceMonitor)
@@ -262,9 +265,43 @@ class ProcessingPipeline(Pipeline, FolderManager):
     def __file(self, suffix):
         self.output_file(suffix, self.path)
 
+    def __superseded(self):
+        """ True if the job was launched again while this process was still
+        running, e.g. stopped and run again before its cancelled cluster job
+        ended. Then the job folder belongs to the new launch: the last one
+        recorded there (job.id or process.id, written by the ProjectManager)
+        is not this process and it is alive. It never fails. """
+        try:
+            if cluster := ClusterJob.current():
+                with open(self.join('job.id')) as f:
+                    jobId = f.readline().strip()
+                return bool(
+                    jobId and jobId != str(cluster['job_id'])
+                    and ClusterJob.is_active(jobId, cluster['system'], timeout=5))
+
+            with open(self.join('process.id')) as f:
+                lines = [line.strip() for line in f] + ['']
+            pid, host = int(lines[0]), lines[1].split('.')[0].lower()
+            if host and host != socket.gethostname().split('.')[0].lower():
+                return False
+            me = psutil.Process()
+            if pid in [me.pid] + [p.pid for p in me.parents()]:
+                return False
+            # A launch of this job, not another process reusing an old pid
+            folder = os.sep.join(os.path.abspath(self.path).split(os.sep)[-2:])
+            return any(folder in arg for arg in psutil.Process(pid).cmdline())
+        except Exception:
+            return False
+
     def __abort(self, signum, frame):
-        self.__endRun('aborted')
-        self.__file('EXIT_ABORTED')
+        if self.__superseded():
+            # Do not touch the status files nor info.json of the new launch
+            self.log("This job was launched again, the abort status of "
+                     "this run is not written.", flush=True)
+            self.__endRun('aborted', store=False)
+        else:
+            self.__endRun('aborted')
+            self.__file('EXIT_ABORTED')
         sys.exit(0)
 
     def profile_interval(self):
@@ -325,14 +362,17 @@ class ProcessingPipeline(Pipeline, FolderManager):
         except Exception as e:
             self.log(f"WARNING: Could not summarize the resource usage: {e}")
 
-    def __endRun(self, status):
+    def __endRun(self, status, store=True):
         """ Store end time, elapsed and status of the current run in
-        info.json, also when the run fails or is aborted. """
+        info.json, also when the run fails or is aborted. With store=False
+        the run is only ended (its resource monitor is stopped). """
         if self._currentRun is None:
             return
         runInfo, t = self._currentRun
         self._currentRun = None
         self.__endProfile(runInfo)
+        if not store:
+            return
         runInfo['end'] = Pretty.now()
         runInfo['elapsed'] = str(t.getElapsedTime())
         runInfo['status'] = status
