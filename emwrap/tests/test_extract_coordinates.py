@@ -162,14 +162,14 @@ class TestExtractCoordinates(unittest.TestCase):
         os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
         return path
 
-    def _job(self, jobDir, jobType, params, names=NAMES):
+    def _job(self, jobDir, jobType, params, names=NAMES, masks=None):
         os.makedirs(os.path.join(jobDir, 'Coordinates'))
         RelionStar.write_jobstar(jobType, params, os.path.join(jobDir, 'job.star'))
         t = Table(GLOBAL_COLUMNS)
         for name in names:
             t.addRowValues(name, f'Tomograms/{name}.star', 300, 2.7, 0.1, 2.5, 4,
                            f'Tomograms/{name}.mrc',
-                           'Tomograms/mask.mrc' if name == 'TS_01' else 'None', 5)
+                           (masks or {'TS_01': 'Tomograms/mask.mrc'}).get(name, 'None'), 5)
         with StarFile(os.path.join(jobDir, 'tomograms.star'), 'w') as sf:
             sf.writeTable('global', t)
         open(os.path.join(jobDir, 'optimisation_set.star'), 'w').close()
@@ -278,6 +278,27 @@ class TestExtractCoordinates(unittest.TestCase):
         # TS_01 has a mask, TS_02 has none
         self.assertEqual(sum('--tomogram-mask' in c for c in calls), 2)
         self.assertEqual(sum('--ignore_tomogram_mask' in c for c in calls), 2)
+
+    def test_subset_with_other_masks(self):
+        # A subset made with other masks (emw-apply-mask) has those in its
+        # tomograms: the extraction is inside the masks the picking job
+        # searched in (those of its score maps, and of the wizard counts)
+        self._pytom(apply_mask='Yes')
+        _mrc('Tomograms/other.mrc', (4, 4, 4))  # not on the tomogram grid
+        self._job('Subset/job005', 'emw-apply-mask', {
+            'input_set': 'PyTom/job001/optimisation_set.star'},
+            masks={'TS_02': 'Tomograms/other.mrc'})
+        job = self._run('Subset/job005/optimisation_set.star', false_positives='4')
+        self.assertEqual(job.info.get('failed') or {}, {})
+        calls = self._calls()
+        for call in calls:
+            masked = 'TS_01_job.json' in ' '.join(call)
+            self.assertEqual('--tomogram-mask' in call, masked)
+            self.assertEqual('--ignore_tomogram_mask' in call, not masked)
+            if masked:
+                self.assertTrue(call[call.index('--tomogram-mask') + 1].endswith('mask.mrc'))
+                self.assertNotIn('other.mrc', ' '.join(call))
+        self.assertEqual(len(calls), 4)
 
     def test_pytom_without_masks(self):
         # The picking job searched the whole tomograms: the masks of its

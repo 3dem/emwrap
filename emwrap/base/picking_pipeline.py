@@ -514,27 +514,36 @@ class PickingPipeline(ProcessingPipeline):
         from emwrap.base.wizards import to_bool
         return to_bool(args.get('apply_mask', False))
 
+    # Where the masks of the tomograms come from (for the log)
+    MASKS_OF = 'the input tomograms'
+
+    def _inputMask(self, row):
+        """ The mask of a tomogram (a row of the input tomograms), None if
+        it has none: the one of the input (emwTomoMask). """
+        from emwrap.base.apply_mask import MASK_COLUMN, NO_MASK
+        mask = getattr(row, MASK_COLUMN, None)
+        return None if mask in (NO_MASK, '', None) else mask
+
     def _logMasks(self):
         """ How many input tomograms have a mask (Apply mask). """
-        from emwrap.base.apply_mask import MASK_COLUMN, NO_MASK
+        from emwrap.base.apply_mask import MASK_COLUMN
         rows = list(StarFile.getTableFromFile('global', self.inTomoStar, guessType=False))
-        without = [r.rlnTomoName for r in rows
-                   if getattr(r, MASK_COLUMN, NO_MASK) in (NO_MASK, '', None)]
-        self.log(f"Apply mask: the masks of the input tomograms ({MASK_COLUMN}), "
+        without = [r.rlnTomoName for r in rows if self._inputMask(r) is None]
+        self.log(f"Apply mask: the masks of {self.MASKS_OF} ({MASK_COLUMN}), "
                  f"{Color.green(len(rows) - len(without))} of {len(rows)} tomograms")
         if without:
             self.log(Color.warn(f"{len(without)} tomograms without a mask are searched whole: "
                                 f"{', '.join(without)}"))
 
     def _tomogramMask(self, row, tomogram):
-        """ The mask of a tomogram on its grid (emwTomoMask of the input),
-        None if it has none: the whole tomogram is searched (logged, and no
-        mask in its command). Masks of another size are an error: pyTME would
-        silently ignore them. """
-        from emwrap.base.apply_mask import MASK_COLUMN, NO_MASK
+        """ The mask of a tomogram on its grid (_inputMask: emwTomoMask of
+        the input), None if it has none: the whole tomogram is searched
+        (logged, and no mask in its command). Masks of another size are an
+        error: pyTME would silently ignore them. """
+        from emwrap.base.apply_mask import MASK_COLUMN
         tomoName = row.rlnTomoName
-        mask = getattr(row, MASK_COLUMN, None)
-        if mask in (NO_MASK, '', None):
+        mask = self._inputMask(row)
+        if mask is None:
             self.log(Color.warn(f"Tomogram {tomoName} has no mask ({MASK_COLUMN}), "
                                 "searching the whole tomogram (no mask in its command)."))
             return None

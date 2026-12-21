@@ -17,7 +17,8 @@
 """ Extract coordinates again from the score maps of a template matching
 job (emw-extract-coordinates), with another cut-off or particle diameter,
 without repeating the matching. The particles are taken inside the masks of
-the tomograms if the picking job searched only inside them (to filter a set
+the tomograms of the picking job if it searched only inside them (not the
+masks of the input, e.g. of a subset made with other masks; to filter a set
 with other masks: emw-apply-mask, emw-subset-particles).
 
 The input is the coordinates (optimisation_set.star) of an emw-pytom or
@@ -218,11 +219,13 @@ class ExtractCoordinatesPipeline(PickingPipeline):
             raise Exception(f"emw-extract-coordinates: {e}")
         self.PROGRAM = 'PYTOM' if self.picking.program == PYTOM else 'PYTME'
         self.LABEL = f'{self.picking.label} extraction'
+        self.MASKS_OF = f'the tomograms of {self.picking.jobDir}'
         self.inputCoordinates = coordinates
 
         args['input_tomograms'] = tomoStar
         # Inside the masks of the tomograms if the picking job searched only
-        # inside them (other masks: emw-apply-mask, emw-subset-particles)
+        # inside them: the masks of that job (_inputMask), not those of the
+        # input (other masks: emw-apply-mask, emw-subset-particles)
         args['apply_mask'] = self.picking.applyMask
         # GPUs are only reserved for PyTom to start (see NO_GPU_ERROR), the
         # processing threads are those of 'cpus'
@@ -309,6 +312,14 @@ class ExtractCoordinatesPipeline(PickingPipeline):
             values['rlnLCCmax'] = coord.pytmeScore
             return values
         return PickingPipeline._coordinateValues(self, coord)
+
+    def _inputMask(self, row):
+        """ The mask the picking job searched the tomogram in: its score
+        map only has scores there, and the wizard counts the particles
+        inside it. Not the one of the input row: a subset made with other
+        masks (emw-apply-mask, emw-subset-particles) has those in its
+        tomograms.star. """
+        return self.picking.tomogram(row.rlnTomoName)['mask']
 
     def prerun(self):
         s = self.settings

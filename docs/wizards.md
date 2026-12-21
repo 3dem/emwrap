@@ -497,7 +497,8 @@ them) and emflow displays them.
   maps, `PickingJob.jobChain`, and the tomograms those of the input)
   extracted again with another cut-off or particle
   diameter, without repeating the matching. The particles are taken inside
-  the masks of the tomograms if the picking job searched only inside them
+  the masks of the tomograms of the picking job if it searched only inside
+  them
   (there is no option for it: other masks are applied to a set with
   emw-apply-mask or emw-subset-particles). The extraction is the one of each program
   (`pytom_extract_candidates.py`, pyTME `postprocess`) on the score maps

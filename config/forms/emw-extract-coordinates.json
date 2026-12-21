@@ -21,7 +21,7 @@
                     "label": "Input coordinates:",
                     "paramClass": "PathParam",
                     "pointerClass": "TomoCoordinates",
-                    "help": "optimisation_set.star of a template matching job (emw-pytom or emw-pytme), of another emw-extract-coordinates job or of a subset of one of them (emw-subset-particles): the score maps are then those of the picking job the coordinates come from. The coordinates of the input are not used, only its tomograms (e.g. those of a subset): the particles are extracted again from the score maps of those tomograms. They are taken inside the masks of the tomograms if the picking job searched only inside them; to filter the particles of any set with other masks, use emw-apply-mask or emw-subset-particles."
+                    "help": "optimisation_set.star of a template matching job (emw-pytom or emw-pytme), of another emw-extract-coordinates job or of a subset of one of them (emw-subset-particles): the score maps are then those of the picking job the coordinates come from. The coordinates of the input are not used, only its tomograms (e.g. those of a subset): the particles are extracted again from the score maps of those tomograms. They are taken inside the masks the picking job searched in, if it searched only inside masks (the masks of a subset made with other masks are not used); to filter the particles of any set with other masks, use emw-apply-mask or emw-subset-particles."
                 },
                 {
                     "name": "particle_diameter",
