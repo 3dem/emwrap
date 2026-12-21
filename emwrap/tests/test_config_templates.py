@@ -38,11 +38,11 @@ class TestConfigTemplates(unittest.TestCase):
             return f.read()
 
     def test_site_template_scripts(self):
-        """ Every ${SITE_SCRIPTS}/NAME of the site template is a shipped
+        """ Every ${SCRIPTS}/NAME of the site template is a shipped
         script template (NAME.template). """
         text = self._site_template()
         json.loads(text)  # valid JSON
-        names = set(re.findall(r'\$\{SITE_SCRIPTS\}/([\w.-]+)', text))
+        names = set(re.findall(r'\$\{SCRIPTS\}/([\w.-]+)', text))
         self.assertTrue(names)
         shipped = {f[:-len('.template')] for f in os.listdir(self.scripts_dir)
                    if f.endswith('.template')}

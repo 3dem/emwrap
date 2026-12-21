@@ -39,6 +39,20 @@ def get_environment_rows():
     site_file = ProcessingConfig.get_site_config_file()
     inline = ProcessingConfig.is_inline_config()
     scripts = ProcessingConfig.get_scripts_dir()
+    # ${SCRIPTS} in a site file is always its own scripts folder: an
+    # exported SCRIPTS pointing elsewhere is confusing
+    site_scripts = ProcessingConfig.get_site_scripts_dir() if site_file else None
+    other = bool(scripts and site_scripts and
+                 os.path.realpath(scripts) != os.path.realpath(site_scripts))
+    if other:
+        scripts_row = ('warning', 'Differs', f"Not the scripts folder of the site "
+                       f"config: ${{SCRIPTS}} in it is {site_scripts}.")
+    elif site_scripts:
+        scripts_row = ('ok', 'Set' if scripts else 'Unset',
+                       "${SCRIPTS} in the site config is its scripts folder.")
+    else:
+        scripts_row = ('ok' if scripts else 'warning', 'Set' if scripts else 'Unset',
+                       'Scripts folder of the installation.')
     return [
         {'label': 'EMWRAP_CONFIG',
          'value': site_file or ('Inline JSON (legacy)' if inline else 'Not set'),
@@ -53,9 +67,8 @@ def get_environment_rows():
          'status': 'ok', 'status_label': 'Set' if os.environ.get('EMH_HOME') else 'Unset',
          'details': 'Installation folder (emh script, emwrap.bashrc).'},
         {'label': 'SCRIPTS', 'value': scripts or '',
-         'status': 'ok' if scripts else 'warning',
-         'status_label': 'Set' if scripts else 'Unset',
-         'details': 'Scripts folder of the installation.'},
+         'status': scripts_row[0], 'status_label': scripts_row[1],
+         'details': scripts_row[2]},
     ]
 
 

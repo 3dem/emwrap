@@ -63,11 +63,11 @@ class TestConfigLayers(unittest.TestCase):
 
     def test_merge(self):
         self._write(self.site_file, {
-            'queues': [{'name': 'cryo', 'template': '${SITE_SCRIPTS}/lsf.txt',
+            'queues': [{'name': 'cryo', 'template': '${SCRIPTS}/lsf.txt',
                         'submit': '${CONFIG_DIR}/submit.sh {job_script}'}],
             'programs': {'RELION': {'launcher': '$HOME/relion.sh'}},
             'jobs': {
-                'sj-new': {'launcher': '${SITE_SCRIPTS}/new.sh', 'package': 'stjude'},
+                'sj-new': {'launcher': '${SCRIPTS}/new.sh', 'package': 'stjude'},
                 'emw-maskseg': {'visible': False},
                 'emw-mask-draw': None,
             },
@@ -208,7 +208,7 @@ class TestConfigLayers(unittest.TestCase):
         path = ProcessingConfig.export_inline_config(self.site_file)
         with open(path) as f:
             exported = json.load(f)
-        self.assertEqual(exported['queues'][0]['template'], '${SITE_SCRIPTS}/lsf.txt')
+        self.assertEqual(exported['queues'][0]['template'], '${SCRIPTS}/lsf.txt')
         self.assertEqual(exported['queues'][0]['submit'], '${CONFIG_DIR}/submit.sh {job_script}')
         self.assertEqual(exported['programs']['X']['launcher'], '/other/x.sh')
         with self.assertRaisesRegex(Exception, 'already exists'):
@@ -332,7 +332,7 @@ class TestConfigLayers(unittest.TestCase):
         self._write(os.path.join(scripts, 'ctffind5.sh'), '#!/bin/bash\necho changed\n')
         self._write(os.path.join(scripts, 'helper.txt'), 'x')
         self._write(self.site_file, {
-            'programs': {'ARETOMO2': {'launcher': '${SITE_SCRIPTS}/aretomo2.sh'}}})
+            'programs': {'ARETOMO2': {'launcher': '${SCRIPTS}/aretomo2.sh'}}})
 
         def scripts_of(layer):
             return {r['name']: r for r in layer['sections']['files'] if r['kind'] == 'script'}

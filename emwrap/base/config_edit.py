@@ -232,7 +232,7 @@ class SiteConfigEditor:
         try:
             expanded = ProcessingConfig._expand(
                 raw, {'CONFIG_DIR': site_dir,
-                      'SITE_SCRIPTS': os.path.join(site_dir, 'scripts')})
+                      'SCRIPTS': os.path.join(site_dir, 'scripts')})
             merged = ProcessingConfig._merge(builtin, expanded)
             return expanded, merged, sorted(ProcessingConfig._unresolved)
         finally:
