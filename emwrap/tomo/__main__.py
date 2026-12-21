@@ -56,6 +56,11 @@ class EMhubTomo:
             'check'         -> validate the current configuration
             'form:JOB_TYPE' -> print the form for the given job type
             'export:FILE'   -> write the inline EMWRAP_CONFIG JSON to FILE
+            'test-queue:NAME[:GPUS][:submit]' -> dry run of a queue (job
+                               script and submit command of a test job,
+                               bash -n); with 'submit', submit the test job
+            'queue-tests[:NAME]' -> the queue test runs and their status
+            'delete-queue-tests[:NAME]' -> delete them
         """
         if action == 'list':
             config_cli.print_config()
@@ -77,6 +82,22 @@ class EMhubTomo:
             config_cli.check_config()
             print(Color.green("Configuration is valid."))
 
+        elif action.startswith('test-queue:'):
+            parts = action.split(':')[1:]
+            submit = bool(parts) and parts[-1] == 'submit'
+            if submit:
+                parts = parts[:-1]
+            name, gpus = (parts + ['', ''])[:2]
+            if not name:
+                raise Exception("Missing NAME in '--config test-queue:NAME'.")
+            config_cli.test_queue(name, gpus=int(gpus or 0), submit=submit)
+            print(Color.green("Test job OK." if submit else
+                              "Dry run OK: nothing was submitted."))
+
+        elif action.split(':')[0] in ('queue-tests', 'delete-queue-tests'):
+            config_cli.queue_tests(action.partition(':')[2] or None,
+                                   delete=action.startswith('delete-'))
+
         elif action.startswith('form:'):
             jobtype = action.split(':', 1)[1]
             if not jobtype:
@@ -95,7 +116,9 @@ class EMhubTomo:
             raise Exception(
                 f"Invalid --config value: '{action}'. "
                 "Expected one of: 'list', 'list:builtin', 'list:site', "
-                "'check', 'form:JOB_TYPE', 'export:FILE'.")
+                "'check', 'form:JOB_TYPE', 'export:FILE', "
+                "'test-queue:NAME[:GPUS][:submit]', 'queue-tests[:NAME]', "
+                "'delete-queue-tests[:NAME]'.")
 
     @classmethod
     def _copy_missing_templates(cls, templates_dir, target_dir, executable=False,
@@ -526,8 +549,13 @@ class EMhubTomo:
                             "'list:builtin' or 'list:site' (print one layer), "
                             "'check' (validate the current configuration), "
                             "'form:JOB_TYPE' (print the form for the given job "
-                            "type), or 'export:FILE' (write the inline JSON of "
-                            "EMWRAP_CONFIG to a site config file).")
+                            "type), 'export:FILE' (write the inline JSON of "
+                            "EMWRAP_CONFIG to a site config file), or "
+                            "'test-queue:NAME[:GPUS][:submit]' (dry run of a "
+                            "queue: the job script and submit command of a "
+                            "test job; with 'submit', the test job is "
+                            "submitted), 'queue-tests[:NAME]' or "
+                            "'delete-queue-tests[:NAME]' (the test runs).")
         g.add_argument('--update', '-u', action='store_true',
                        help="Pull the latest changes (git pull --prune) for "
                             "the emtools/emhub/emwrap source checkouts, "

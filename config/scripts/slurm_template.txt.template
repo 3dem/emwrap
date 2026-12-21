@@ -1,0 +1,23 @@
+#!/bin/bash
+# Job script of an emwrap job for a SLURM cluster (sbatch job.script).
+# Values in curly braces are filled in when the job is submitted: the
+# built-in ones and the params of the queue in the site config. A literal
+# brace or a shell variable in braces is written doubled, e.g. ${{HOME}}.
+#SBATCH --partition={partition}
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task={cpus}
+#SBATCH --mem-per-cpu={mem_per_cpu}M
+#SBATCH --time={walltime}
+{gpu_line}
+#SBATCH --output={job_out}
+#SBATCH --error={job_err}
+
+cd {working_dir}
+
+echo "Running on $(hostname -f), SLURM job $SLURM_JOB_ID"
+
+# Load here the environment the jobs need, if the launchers do not do it,
+# e.g. module load cuda
+
+{command}

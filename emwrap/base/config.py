@@ -178,7 +178,7 @@ class ProcessingConfig:
                 cls._unresolved = set()
                 site_dir = os.path.dirname(site_file)
                 variables = {'CONFIG_DIR': site_dir,
-                             'SITE_SCRIPTS': os.path.join(site_dir, 'scripts')}
+                             'SCRIPTS': os.path.join(site_dir, 'scripts')}
                 config = cls._expand(_load_json(site_file), variables)
                 cls._config = cls._config_loaded = config
                 cls._config_sig = sig
@@ -319,7 +319,7 @@ class ProcessingConfig:
     def export_inline_config(cls, path):
         """ Write the inline JSON of EMWRAP_CONFIG (deprecated) to a site
         config file (migration helper). Absolute paths inside the folder of
-        the new file are written with ${SITE_SCRIPTS} (its 'scripts'
+        the new file are written with ${SCRIPTS} (its 'scripts'
         folder) or ${CONFIG_DIR}. The file must not exist. """
         if not cls.is_inline_config():
             raise Exception("EMWRAP_CONFIG does not contain an inline JSON "
@@ -329,7 +329,7 @@ class ProcessingConfig:
             raise Exception(f"File already exists: {path}")
         config = json.loads(os.environ['EMWRAP_CONFIG'])
         config_dir = os.path.dirname(path)
-        prefixes = [(os.path.join(config_dir, 'scripts') + os.sep, '${SITE_SCRIPTS}/'),
+        prefixes = [(os.path.join(config_dir, 'scripts') + os.sep, '${SCRIPTS}/'),
                     (config_dir + os.sep, '${CONFIG_DIR}/')]
 
         def _vars(value):

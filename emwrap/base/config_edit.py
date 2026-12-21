@@ -219,6 +219,26 @@ class SiteConfigEditor:
         return changes
 
     @classmethod
+    def expand(cls, raw, builtin=None):
+        """ A site config (as written) with its variables expanded and
+        merged with the built-in one, as loading would, without touching
+        the state of the loaded config (unresolved variables, origins).
+        Returns (expanded, merged, unresolved variable names). """
+        if builtin is None:
+            builtin = ProcessingConfig.get_builtin_config()
+        site_dir = ProcessingConfig.get_site_dir() or ''
+        saved = (ProcessingConfig._unresolved, ProcessingConfig._origins)
+        ProcessingConfig._unresolved = set()
+        try:
+            expanded = ProcessingConfig._expand(
+                raw, {'CONFIG_DIR': site_dir,
+                      'SCRIPTS': os.path.join(site_dir, 'scripts')})
+            merged = ProcessingConfig._merge(builtin, expanded)
+            return expanded, merged, sorted(ProcessingConfig._unresolved)
+        finally:
+            ProcessingConfig._unresolved, ProcessingConfig._origins = saved
+
+    @classmethod
     def validate_text(cls, text):
         """ Check a site config text without writing it: errors (with the
         line of a JSON error) refuse the save; warnings (launchers not
@@ -238,22 +258,11 @@ class SiteConfigEditor:
             result['error'] = result['errors'][0]
             return result
 
-        # Expand and merge as loading would, without touching the state
-        # of the loaded config (unresolved variables, origins)
-        site_dir = ProcessingConfig.get_site_dir() or ''
-        saved = (ProcessingConfig._unresolved, ProcessingConfig._origins)
-        ProcessingConfig._unresolved = set()
         try:
-            expanded = ProcessingConfig._expand(
-                raw, {'CONFIG_DIR': site_dir,
-                      'SITE_SCRIPTS': os.path.join(site_dir, 'scripts')})
-            merged = ProcessingConfig._merge(builtin, expanded)
-            unresolved = sorted(ProcessingConfig._unresolved)
+            expanded, merged, unresolved = cls.expand(raw, builtin)
         except Exception as e:
             result['error'] = f"The site config can not be merged: {e}"
             return result
-        finally:
-            ProcessingConfig._unresolved, ProcessingConfig._origins = saved
 
         warnings = result['warnings']
         # Queues, field by field (config_check.check_queue): errors

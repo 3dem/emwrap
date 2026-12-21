@@ -17,6 +17,8 @@ import json
 import threading
 
 import PIL
+import mrcfile
+import numpy as np
 
 from emtools.utils import Path
 from emtools.image import Image, Thumbnail
@@ -36,9 +38,11 @@ class TiltThumbnailWriter:
         <tomoName>_imageqc.json the image content measures of the tilt series
                                 (written by TiltQualityCuration)
 
-    <average> and <ps> are the base names of the MRCs.  Readers (emhub OTF
-    dashboard, the tilt curation job) get the folder from the analysis
-    job's output (tilt_analysis.star).  The sizes are the callers'
+    <average> and <ps> are the base names of the MRCs, see tilt_name(): a
+    tilt that is an image of a stack ('3@TS_01.mrcs', as AreTomo3 writes
+    them) is named after the stack and its number (TS_01_s003).  Readers
+    (emhub OTF dashboard, the tilt curation job) get the folder from the
+    analysis job's output (tilt_analysis.star).  The sizes are the callers'
     (TiltQualityCuration has the ones the image QC was calibrated on).  The
     tilt images are emtools' Thumbnail.Tilt(), the recipe the image
     measures were calibrated on (tilt_image()).
@@ -59,9 +63,33 @@ class TiltThumbnailWriter:
     # Paths
     # ------------------------------------------------------------------
     @staticmethod
-    def _file(srcPath, suffix, folder):
+    def split_slice(srcPath):
+        """ (number, file) of an image of a stack, 'N@file' with N from 1,
+        as RELION refers to them; (None, srcPath) for a file. """
+        number, sep, stack = (srcPath or '').partition('@')
+        if sep and number.strip().isdigit():
+            return int(number), stack
+        return None, srcPath
+
+    @classmethod
+    def source_file(cls, srcPath):
+        """ The file a tilt average or power spectrum is in. """
+        return cls.split_slice(srcPath)[1]
+
+    @classmethod
+    def tilt_name(cls, srcPath):
+        """ What the files of a tilt average or power spectrum are named
+        after: the base name of its MRC, with the image number for an image
+        of a stack ('3@TS_01.mrcs' -> 'TS_01_s003'), so the tilts of a
+        stack do not share it. """
+        number, path = cls.split_slice(srcPath)
+        name = Path.removeBaseExt(path) if path else ''
+        return name if number is None or not name else f'{name}_s{number:03d}'
+
+    @classmethod
+    def _file(cls, srcPath, suffix, folder):
         """ The thumbnail file of srcPath in folder. """
-        return os.path.join(folder, Path.removeBaseExt(srcPath) + suffix)
+        return os.path.join(folder, cls.tilt_name(srcPath) + suffix)
 
     @classmethod
     def tilt_jpeg(cls, avgPath, folder, medium=False):
@@ -117,19 +145,34 @@ class TiltThumbnailWriter:
             json.dump(data, f)
         os.replace(tmp, path)
 
-    @staticmethod
-    def _current(path, srcPath):
-        return os.path.exists(path) and os.path.getmtime(path) >= os.path.getmtime(srcPath)
+    @classmethod
+    def _current(cls, path, srcPath):
+        return (os.path.exists(path)
+                and os.path.getmtime(path) >= os.path.getmtime(cls.source_file(srcPath)))
+
+    @classmethod
+    def read_tilt(cls, avgPath):
+        """ The 2D array of a tilt average: an MRC, or an image of a stack
+        ('N@stack'), read alone. """
+        number, path = cls.split_slice(avgPath)
+        if number is None:
+            return Image.get_array(path)
+        with mrcfile.mmap(path, mode='r', permissive=True) as mrc:
+            data = mrc.data
+            count = 1 if data.ndim == 2 else data.shape[0]
+            if not 1 <= number <= count:
+                raise ValueError(f"no image {number} in {path}: it has {count}")
+            return np.array(data if data.ndim == 2 else data[number - 1])
 
     @classmethod
     def write_tilt(cls, avgPath, size, folder, medium=False):
-        """ Write the jpeg of a tilt average at size px, <average>.jpg or
-        with medium <average>_medium.jpg, unless it is newer than the
-        average.  Returns True if written. """
+        """ Write the jpeg of a tilt average (an MRC or 'N@stack') at size
+        px, <average>.jpg or with medium <average>_medium.jpg, unless it is
+        newer than the average.  Returns True if written. """
         path = cls.tilt_jpeg(avgPath, folder, medium)
         if cls._current(path, avgPath):
             return False
-        cls.save_jpeg(cls.tilt_image(Image.get_array(avgPath), size), path)
+        cls.save_jpeg(cls.tilt_image(cls.read_tilt(avgPath), size), path)
         return True
 
     @classmethod

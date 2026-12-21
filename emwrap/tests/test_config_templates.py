@@ -38,11 +38,11 @@ class TestConfigTemplates(unittest.TestCase):
             return f.read()
 
     def test_site_template_scripts(self):
-        """ Every ${SITE_SCRIPTS}/NAME of the site template is a shipped
+        """ Every ${SCRIPTS}/NAME of the site template is a shipped
         script template (NAME.template). """
         text = self._site_template()
         json.loads(text)  # valid JSON
-        names = set(re.findall(r'\$\{SITE_SCRIPTS\}/([\w.-]+)', text))
+        names = set(re.findall(r'\$\{SCRIPTS\}/([\w.-]+)', text))
         self.assertTrue(names)
         shipped = {f[:-len('.template')] for f in os.listdir(self.scripts_dir)
                    if f.endswith('.template')}
@@ -77,12 +77,22 @@ class TestConfigTemplates(unittest.TestCase):
             site_file = os.path.join(home, CONFIG_FILE_NAME)
             with unittest.mock.patch.dict(os.environ, {'EMWRAP_CONFIG': site_file}):
                 self._reset()
-                queue = ProcessingConfig.get_queue('cryo')
+                queue = ProcessingConfig.get_queue('lsf')
                 self.assertEqual(queue['template'],
                                  os.path.join(home, 'scripts', 'lsf_template.txt'))
                 self.assertFalse([i for q in ProcessingConfig.get_queues()
                                   for i in check_queue(q)['issues']
                                   if i['field'] == 'template.file'])
+                # The LSF and SLURM examples render a valid job script
+                from emwrap.base.queue_test import dry_run
+                for q in ProcessingConfig.get_queues():
+                    for gpus in (0, 2):
+                        result = dry_run(q, cpus=4, gpus=gpus)
+                        steps = {s['id']: s['status'] for s in result['steps']}
+                        self.assertTrue(result['ok'], (q['name'], result['steps']))
+                        if q['name'] != 'None':
+                            self.assertEqual(steps['render'], 'ok', q['name'])
+                            self.assertNotEqual(steps['syntax'], 'error', q['name'])
 
             # An existing site file is not overwritten: only the programs it
             # does not define (e.g. new in a release) and the queues when it

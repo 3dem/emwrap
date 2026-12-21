@@ -28,6 +28,8 @@ import time
 from contextlib import contextmanager
 from datetime import datetime
 
+import psutil
+
 from emtools.utils import (FolderManager, Process, Color, Path, Timer, Pretty,
                            ResourceMonitor)
 from emtools.jobs import BatchManager, Workflow
@@ -51,6 +53,20 @@ class ProjectManager(FolderManager):
     JOB_CLUSTER_ID_FILE = 'job.id'
     JOB_PROCESS_ID_FILE = 'process.id'
     JOB_SCHEDULE_ID_FILE = 'schedule.id'
+
+    # Statuses that can be set by hand (see setJobStatus), with the Relion
+    # status file written for each one (none for a saved job)
+    MANUAL_STATUSES = {
+        ProjectData.STATUS_RUNNING: 'RUNNING',
+        ProjectData.STATUS_SUCCEEDED: 'EXIT_SUCCESS',
+        ProjectData.STATUS_FAILED: 'EXIT_FAILURE',
+        ProjectData.STATUS_ABORTED: 'EXIT_ABORTED',
+        ProjectData.STATUS_SAVED: None,
+    }
+    # Other names accepted for them (lower case)
+    MANUAL_STATUS_ALIASES = {'finished': ProjectData.STATUS_SUCCEEDED,
+                             'success': ProjectData.STATUS_SUCCEEDED,
+                             'failure': ProjectData.STATUS_FAILED}
 
     # Seconds after loading the project files before checking if they changed
     RELOAD_CHECK_DELAY = 1
@@ -575,6 +591,14 @@ class ProjectManager(FolderManager):
                         and not self._hasScheduleId(job.id)):
                     raise Exception("Can not re-run running or launched jobs.")
 
+                # e.g. a stopped job whose cancelled cluster job did not end
+                # yet: it would write in the job folder of the new run
+                if self.isJobProcessActive(job):
+                    raise Exception(
+                        f"The previous run of {job.id} has not ended yet "
+                        f"({self._jobProcessLabel(job.id)}). Wait for it to "
+                        f"end and run the job again.")
+
                 job_params = self._readJobParams(job, extraParams=params)
 
                 if clean:
@@ -936,6 +960,58 @@ class ProjectManager(FolderManager):
         host = lines[1] if len(lines) > 1 and lines[1] else None
         return pid, host
 
+    def _jobProcessLabel(self, jobId):
+        """ 'cluster job N' or 'process N in HOST' of the last launch of a
+        job, from its job.id or process.id file ('' if there is none). """
+        try:
+            if clusterJobId := self._readClusterJobId(jobId):
+                return f"cluster job {clusterJobId}"
+        except OSError:
+            pass
+        pid, host = self.readLocalProcess(jobId)
+        if not pid:
+            return ''
+        return f"process {pid}" + (f" in {host}" if host else '')
+
+    def isJobProcessActive(self, job):
+        """ Check if the process of the last launch of a job is alive: its
+        cluster job is pending or running (it asks the queueing system) or,
+        for a job run locally, its root process exists in this machine.
+
+        Returns:
+            True if it is alive, False if it is not (or the job was never
+            launched) and None if it is not known: the queueing system could
+            not be queried or the local process is in another machine.
+        """
+        jobId = getattr(job, 'id', job)
+        try:
+            clusterJobId = self._readClusterJobId(jobId)
+        except OSError:
+            clusterJobId = ''
+        if clusterJobId:
+            # The queueing system recorded by the runs, if any started
+            system = next(
+                (c['system'] for r in reversed(self.getJobRuns(jobId) or [])
+                 if (c := (r.get('computing') or {}).get('cluster'))
+                 and c.get('system')), None)
+            try:
+                return ClusterJob.is_active(clusterJobId, system)
+            except Exception:
+                return None
+
+        pid, host = self.readLocalProcess(jobId)
+        if not pid:
+            return False
+        if host and not self.same_host(host, socket.gethostname()):
+            return None
+        try:
+            # A launch of this job, not another process reusing an old pid
+            return any(jobId in arg for arg in psutil.Process(int(pid)).cmdline())
+        except (psutil.NoSuchProcess, ValueError):
+            return False
+        except psutil.Error:
+            return None
+
     # ------------------- Where a job runs and its usage ---------------------
     # From the files written by emwrap in the job folder (job.id, process.id,
     # schedule.id, info.json, job.log and profile/runNN.csv), never querying
@@ -1103,6 +1179,71 @@ class ProjectManager(FolderManager):
             # Clear stale RELION_JOB_RUNNING so refresh cannot revert Aborted.
             self._data._writeJobRelionStatus(jobId, 'EXIT_ABORTED')
             self._data.setJobStatus(jobId, ProjectData.STATUS_ABORTED)
+            self._persist_workflow()
+        return job
+
+    @classmethod
+    def manualStatus(cls, status):
+        """ Status of MANUAL_STATUSES for a name in any case or one of its
+        aliases (e.g. 'finished'), it raises if it is not one of them. """
+        name = str(status or '').strip().lower()
+        name = cls.MANUAL_STATUS_ALIASES.get(name, name).lower()
+        for s in cls.MANUAL_STATUSES:
+            if s.lower() == name:
+                return s
+        raise Exception(f"Invalid job status '{status}', expected one of: "
+                        f"{', '.join(cls.MANUAL_STATUSES)}.")
+
+    def setJobStatus(self, jobId, status, force=False, user=None):
+        """ Set by hand the status recorded for a job, to correct it when it
+        does not match what happened (e.g. a job shown as running whose
+        process died, or as aborted while it is running).
+
+        Only the status is changed: its Relion status file in the job
+        folder, project.json and default_pipeline.star. The process of the
+        job is not stopped (see stopJob) and its outputs are not touched.
+
+        Args:
+            jobId: Job id.
+            status: One of MANUAL_STATUSES (in any case) or 'finished'.
+            force: Set the status even if it does not agree with the job
+                process: by default, a job whose process is alive can only
+                be set as Running, and as Running only if it is not known
+                to be dead.
+            user: Who is changing it, written in the job.log.
+        """
+        jobId = Path.rmslash(str(jobId))
+        status = self.manualStatus(status)
+
+        with self._project_write('set job status'):
+            job = self._getJob(jobId)
+            self._checkCanModifyJob(jobId, 'changed')
+            if self._hasScheduleId(jobId):
+                raise Exception(f"Job {jobId} is scheduled, stop it before "
+                                f"changing its status.")
+            oldStatus = job['status']
+            if not force:
+                active = self.isJobProcessActive(job)
+                where = self._jobProcessLabel(jobId)
+                if status == ProjectData.STATUS_RUNNING:
+                    if active is False:
+                        raise Exception(
+                            f"Job {jobId} can not be set as {status}, it has "
+                            f"no process alive" + (f" ({where} ended)." if where else '.'))
+                elif active:
+                    raise Exception(
+                        f"Job {jobId} can not be set as {status}, it is still "
+                        f"running ({where}). Stop it first.")
+
+            if suffix := self.MANUAL_STATUSES[status]:
+                self._data._writeJobRelionStatus(jobId, suffix)
+            else:
+                self._data._clearJobStatusFiles(jobId)
+            self._data.setJobStatus(jobId, status)
+            self._log(f"Status of {jobId} set by hand: {oldStatus} -> {status}"
+                      + (f", by {user}" if user else '')
+                      + (" (forced)" if force else ''),
+                      jobFile=self._jobLogPath(jobId), flush=True)
             self._persist_workflow()
         return job
 
@@ -1491,7 +1632,9 @@ class ProjectManager(FolderManager):
         with open(self.join(jobId, 'command.txt')) as f:
             return f.readline().strip()
 
-    def __fixMapping(self, cluster, path):
+    @staticmethod
+    def _mapPath(cluster, path):
+        """ The path as the cluster sees it (the 'mappings' of the queue). """
         for k, v in cluster.get('mappings', {}).items():
             if path.startswith(k):
                 return path.replace(k, v)
@@ -1628,11 +1771,22 @@ class ProjectManager(FolderManager):
             eprint(msg)
             return None
 
-        qparams = self._queueParams(queue, job_params)
+        return self.renderQueueSubmission(queue, cmd, job_params, folder_path,
+                                          self.path, job_id=job_id)
+
+    @classmethod
+    def renderQueueSubmission(cls, queue, cmd, job_params, folder_path,
+                              working_dir, job_id=None):
+        """ The job script and the submit command of a job for a queue
+        entry (variables expanded), without writing or running anything.
+        Used by _prepareQueueSubmission and by the queue dry run
+        (emwrap.base.queue_test), which renders a queue not saved yet. """
+        qname = queue['name']
+        qparams = cls._queueParams(queue, job_params)
 
         script_file = os.path.join(folder_path, 'job.script')
         script_log = os.path.join(folder_path, 'job.log')
-        gpus = self._count_job_gpus(job_params)
+        gpus = cls._count_job_gpus(job_params)
 
         cpus = count_job_cpus(job_params)
 
@@ -1642,7 +1796,7 @@ class ProjectManager(FolderManager):
             cores_per_gpu = int(queue.get('cores_per_gpu', 10))
             cpus = max(cpus, gpus * cores_per_gpu)
 
-        gpu_line = self._gpu_line(queue, gpus, gpu_type, qparams) if gpus else ''
+        gpu_line = cls._gpu_line(queue, gpus, gpu_type, qparams) if gpus else ''
 
         if cpus == 0:
             raise Exception("Neither CPUs nor GPUs are set. Please set at least one of them.")
@@ -1658,7 +1812,7 @@ class ProjectManager(FolderManager):
             'gpu_line': gpu_line,
             'gpus': gpus,
             'cpus': cpus,
-            'working_dir': self.path,
+            'working_dir': working_dir,
             'job_out': os.path.join(folder_path, 'run.out'),
             'job_err': os.path.join(folder_path, 'run.err')
         })
@@ -1667,8 +1821,8 @@ class ProjectManager(FolderManager):
         with open(template_path, 'r') as f:
             template = f.read()
 
-        script_content = self._format_queue_template(template, template_path, qparams)
-        mapped_script = self.__fixMapping(queue, script_file)
+        script_content = cls._format_queue_template(template, template_path, qparams)
+        mapped_script = cls._mapPath(queue, script_file)
         submit_cmd = queue['submit'].format(job_script=mapped_script)
 
         return {
@@ -1678,6 +1832,13 @@ class ProjectManager(FolderManager):
             'script_content': script_content,
             'submit_cmd': submit_cmd,
         }
+
+    @staticmethod
+    def parseSubmitOutput(stdout):
+        """ The cluster job id printed by the 'submit' command of a queue
+        (only digits, see lsf_submit.sh / slurm_submit.sh), else None. """
+        job_id = (stdout or '').strip()
+        return job_id if job_id.isdigit() else None
 
     def _executeQueueSubmission(self, submission):
         script_file = submission['script_file']
@@ -1694,8 +1855,8 @@ class ProjectManager(FolderManager):
         try:
             result = subprocess.run(shlex.split(submit_cmd), check=True,
                                     capture_output=True, text=True)
-            job_id = result.stdout.strip()
-            if not job_id.isdigit():
+            job_id = self.parseSubmitOutput(result.stdout)
+            if not job_id:
                 raise Exception(f"Unexpected submission output: {result.stdout}")
             self._log(f"Submission successful, JOB_ID: {job_id}",
                       jobFile=script_log, flush=True)
@@ -1913,6 +2074,13 @@ class ProjectManager(FolderManager):
 
         g.add_argument('--stop', '-t', metavar='JOB_ID',
                        help="Stop a launched or running job.")
+        g.add_argument('--set-status', nargs=2, metavar=('JOB_ID', 'STATUS'),
+                       help="Set by hand the status recorded for a job, when "
+                            "it is not the right one: "
+                            f"{', '.join(ProjectManager.MANUAL_STATUSES)}. "
+                            "The job process is not stopped. Use --force to "
+                            "set a status that does not agree with the job "
+                            "process (alive or not).")
 
         g.add_argument('--export-workflow', nargs='+', metavar='JOB_ID_OR_OUTPUT',
                        help="Export the given jobs as a workflow JSON file: "
@@ -1964,7 +2132,8 @@ class ProjectManager(FolderManager):
 
         p.add_argument('--force', '-f', action='store_true',
                        help='Force recomputation of cached metadata '
-                            '(e.g. with --list).')
+                            '(e.g. with --list). With --set-status, set the '
+                            'status without checking the job process.')
 
         p.add_argument('--interval', type=int, default=5,
                        help='Schedule watcher polling interval in minutes '
@@ -1981,7 +2150,7 @@ class ProjectManager(FolderManager):
             create = (not os.path.exists(pipeline_star)
                       and (args.clean or args.workflow))
             pm = ProjectManager(args.path, create=create, verbose=args.verbose,
-                                force=args.force)
+                                force=args.force and not args.set_status)
 
         def _params(params, i):
             n = len(params)
@@ -2035,6 +2204,10 @@ class ProjectManager(FolderManager):
 
         elif args.stop:
             pm.stopJob(args.stop)
+
+        elif args.set_status:
+            pm.setJobStatus(*args.set_status, force=args.force,
+                            user=os.environ.get('USER', ''))
 
         elif args.export_workflow:
             *jobIds, output = args.export_workflow

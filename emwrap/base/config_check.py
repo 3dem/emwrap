@@ -42,12 +42,11 @@ def format_fields(text):
 
 
 def display_path(path):
-    """ Shorter path for display: the site scripts folder as
-    ${SITE_SCRIPTS} and the SCRIPTS folder as $SCRIPTS. """
-    for folder, var in [(ProcessingConfig.get_site_scripts_dir(), '${SITE_SCRIPTS}'),
-                        (ProcessingConfig.get_scripts_dir(), '$SCRIPTS')]:
-        if folder and path.startswith(folder.rstrip(os.sep) + os.sep):
-            return var + path[len(folder.rstrip(os.sep)):]
+    """ Shorter path for display: the site scripts folder as ${SCRIPTS}
+    (as written in the site config). """
+    folder = (ProcessingConfig.get_site_scripts_dir() or '').rstrip(os.sep)
+    if folder and path.startswith(folder + os.sep):
+        return '${SCRIPTS}' + path[len(folder):]
     return path
 
 
@@ -271,7 +270,7 @@ def check_queue(queue):
 def get_queue_presets():
     """ Starting points for a new queue (EMhub queue editor): the LSF and
     SLURM queues of the site config template, as written (with
-    ${SITE_SCRIPTS}), and the script templates they use with whether the
+    ${SCRIPTS}), and the script templates they use with whether the
     site scripts folder has them ('missing' can be copied there). """
     try:
         template = _load_json(os.path.join(ProcessingConfig.get_config_dir(),
@@ -287,7 +286,7 @@ def get_queue_presets():
         seen.add(scheduler)
         entry = {k: v for k, v in queue.items() if k != 'name'}
         scripts = sorted({m for v in entry.values() if isinstance(v, str)
-                          for m in re.findall(r'\$\{SITE_SCRIPTS\}/([\w.-]+)', v)})
+                          for m in re.findall(r'\$\{SCRIPTS\}/([\w.-]+)', v)})
         presets.append({
             'id': scheduler, 'label': scheduler.upper(), 'entry': entry,
             'scripts': [{'name': n, 'template': f'{n}.template',

@@ -99,10 +99,10 @@ class TestConfigEdit(unittest.TestCase):
         self.assertEqual(json.loads(self.read(self.site_file))['programs']['X']['launcher'], '/bin/echo')
 
     def test_update_entry(self):
-        self.write(self.site_file, '{"programs": {"X": {"launcher": "${SITE_SCRIPTS}/x.sh"}}}')
+        self.write(self.site_file, '{"programs": {"X": {"launcher": "${SCRIPTS}/x.sh"}}}')
         r = E.update_entry('programs', 'Y', {'launcher': '/bin/ls'}, self.sig())
         raw = json.loads(self.read(self.site_file))
-        self.assertEqual(raw['programs']['X']['launcher'], '${SITE_SCRIPTS}/x.sh')  # as written
+        self.assertEqual(raw['programs']['X']['launcher'], '${SCRIPTS}/x.sh')  # as written
         self.assertEqual(raw['programs']['Y'], {'launcher': '/bin/ls'})
         self.assertEqual([c['name'] for c in r['changes']], ['Y'])
         E.update_entry('jobs', 'emw-mask-draw', None, self.sig())

@@ -5,54 +5,91 @@
             "name": "None"
         },
         {
-            "name": "cryo",
-            "template": "${SITE_SCRIPTS}/lsf_template.txt",
-            "submit": "${SITE_SCRIPTS}/lsf_submit.sh {job_script}",
+            "name": "lsf",
+            "label": "LSF cluster",
+            "template": "${SCRIPTS}/lsf_template.txt",
+            "submit": "${SCRIPTS}/lsf_submit.sh {job_script}",
             "cancel": "bkill {job_id}",
+            "inspect": "bjobs -l {job_id}",
+            "gpu_line": "#BSUB -gpu \"num={gpus}:mode=shared\"",
+            "cores_per_gpu": 8,
             "params": [
                 {
-                    "name": "gpu_type",
-                    "label": "GPU type",
-                    "help": "Select the GPU type if you need an specific one for this job.",
-                    "default": "any",
-                    "paramClass": "EnumParam",
-                    "choices": ["any", "V100", "A100"]
+                    "name": "lsf_queue",
+                    "label": "Queue",
+                    "help": "LSF queue the job is submitted to (bsub -q).",
+                    "default": "normal",
+                    "paramClass": "StringParam"
+                },
+                {
+                    "name": "mem_per_cpu",
+                    "label": "Memory per CPU (MB)",
+                    "help": "Memory reserved for each CPU (rusage[mem]), in the units of LSF_UNIT_FOR_LIMITS (usually MB).",
+                    "default": 4000,
+                    "paramClass": "IntParam"
+                },
+                {
+                    "name": "walltime",
+                    "label": "Run time limit",
+                    "help": "Maximum run time as hours:minutes (bsub -W).",
+                    "default": "24:00",
+                    "paramClass": "StringParam"
                 }
             ]
         },
         {
-            "name": "cryo_core",
-            "template": "${SITE_SCRIPTS}/lsf_template.txt",
-            "submit": "${SITE_SCRIPTS}/lsf_submit.sh {job_script}",
-            "cancel": "bkill {job_id}"
-        },
-        {
-            "name": "rtx5000",
-            "template": "${SITE_SCRIPTS}/slurm_rtx5000_template.txt",
-            "submit": "${SITE_SCRIPTS}/slurm_submit.sh {job_script}",
+            "name": "slurm",
+            "label": "SLURM cluster",
+            "template": "${SCRIPTS}/slurm_template.txt",
+            "submit": "${SCRIPTS}/slurm_submit.sh {job_script}",
             "cancel": "scancel {job_id}",
-            "gpu_line": "#SBATCH --gres=gpu:{gpus}"
+            "inspect": "scontrol show job {job_id}",
+            "gpu_line": "#SBATCH --gres=gpu:{gpus}",
+            "cores_per_gpu": 8,
+            "params": [
+                {
+                    "name": "partition",
+                    "label": "Partition",
+                    "help": "SLURM partition the job is submitted to (sbatch --partition).",
+                    "default": "gpu",
+                    "paramClass": "StringParam"
+                },
+                {
+                    "name": "mem_per_cpu",
+                    "label": "Memory per CPU (MB)",
+                    "help": "Memory reserved for each CPU (sbatch --mem-per-cpu), in MB.",
+                    "default": 4000,
+                    "paramClass": "IntParam"
+                },
+                {
+                    "name": "walltime",
+                    "label": "Run time limit",
+                    "help": "Maximum run time as days-hours:minutes:seconds or hours:minutes:seconds (sbatch --time).",
+                    "default": "1-00:00:00",
+                    "paramClass": "StringParam"
+                }
+            ]
         }
     ],
     "programs": {
         "EMWRAP": {"launcher": "${CONFIG_DIR}/emh --launch"},
-        "WARP": {"launcher": "${SITE_SCRIPTS}/warp_launcher.sh"},
-        "PYTOM": {"launcher": "${SITE_SCRIPTS}/pytom_launcher.sh"},
-        "PYTME": {"launcher": "${SITE_SCRIPTS}/pytme_launcher.sh"},
-        "RELION": {"launcher": "${SITE_SCRIPTS}/relion_launcher.sh"},
-        "MOTIONCOR3": {"launcher": "${SITE_SCRIPTS}/motioncor3.sh", "version": 3},
-        "ARETOMO2": {"launcher": "${SITE_SCRIPTS}/aretomo2.sh"},
-        "ARETOMO3": {"launcher": "${SITE_SCRIPTS}/aretomo3.sh"},
-        "IMOD": {"launcher": "${SITE_SCRIPTS}/imod_launcher.sh"},
-        "CTFFIND": {"launcher": "${SITE_SCRIPTS}/ctffind5.sh", "version": 5},
+        "WARP": {"launcher": "${SCRIPTS}/warp_launcher.sh"},
+        "PYTOM": {"launcher": "${SCRIPTS}/pytom_launcher.sh"},
+        "PYTME": {"launcher": "${SCRIPTS}/pytme_launcher.sh"},
+        "RELION": {"launcher": "${SCRIPTS}/relion_launcher.sh"},
+        "MOTIONCOR3": {"launcher": "${SCRIPTS}/motioncor3.sh", "version": 3},
+        "ARETOMO2": {"launcher": "${SCRIPTS}/aretomo2.sh"},
+        "ARETOMO3": {"launcher": "${SCRIPTS}/aretomo3.sh"},
+        "IMOD": {"launcher": "${SCRIPTS}/imod_launcher.sh"},
+        "CTFFIND": {"launcher": "${SCRIPTS}/ctffind5.sh", "version": 5},
         "CRYOLO": {
-            "launcher": "${SITE_SCRIPTS}/cryolo_launcher.sh",
+            "launcher": "${SCRIPTS}/cryolo_launcher.sh",
             "model": "/path/to/cryolo/gmodel_phosnet_202005_nn_N63_c17.h5",
             "janni_model": "/path/to/cryolo/gmodel_janni_20190703.h5"
         },
-        "DENOISET": {"launcher": "${SITE_SCRIPTS}/denoiset.sh"},
-        "MISSALIGNMENT": {"launcher": "${SITE_SCRIPTS}/missalignment.sh"},
-        "MASKSEG": {"launcher": "${SITE_SCRIPTS}/maskseg.sh"},
-        "RELION_WARP_CONVERT": {"launcher": "${SITE_SCRIPTS}/relion_warp_convert.sh"}
+        "DENOISET": {"launcher": "${SCRIPTS}/denoiset.sh"},
+        "MISSALIGNMENT": {"launcher": "${SCRIPTS}/missalignment.sh"},
+        "MASKSEG": {"launcher": "${SCRIPTS}/maskseg.sh"},
+        "RELION_WARP_CONVERT": {"launcher": "${SCRIPTS}/relion_warp_convert.sh"}
     }
 }

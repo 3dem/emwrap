@@ -635,10 +635,25 @@ class TiltQualityCuration:
         v = float(v)
         return None if placeholder_zero and v == 0 else v
 
+    @staticmethod
+    def _rooted(root, mic):
+        """ A tilt average under root, also when it is an image of a stack
+        ('N@stack'). """
+        number, path = TiltThumbnailWriter.split_slice(mic)
+        path = os.path.join(root, path)
+        return path if number is None else f'{number}@{path}'
+
+    @staticmethod
+    def tilt_name(mic):
+        """ How a tilt is named, from its tilt average (rlnMicrographName):
+        in the json of its tilt series and in its thumbnail files, see
+        TiltThumbnailWriter.tilt_name. """
+        return TiltThumbnailWriter.tilt_name(mic)
+
     @classmethod
     def tilts_from_star_rows(cls, rows, thumbnails, root='', ctf_correlation=True):
         """ The tilts of a tilt series star file as the measures and the rule
-        take them: 'movie', 'angle', 'name' (micrograph base name), 'mic' and
+        take them: 'movie', 'angle', 'name' (tilt_name()), 'mic' and
         'jpeg' (the tilt average and its jpeg, TiltThumbnailWriter; None
         without an average), the star values of the rule (placeholder zeros
         as None) and the CTF profile correlation.
@@ -659,13 +674,13 @@ class TiltQualityCuration:
             mic = None if mic in (None, '', 'None') else mic
             ps = d.get('rlnCtfPowerSpectrum')
             ps = None if ps in (None, '', 'None') else ps
-            name = os.path.splitext(os.path.basename(mic or d.get('rlnMicrographMovieName') or ''))[0]
+            name = cls.tilt_name(mic or d.get('rlnMicrographMovieName') or '')
             jpeg = TiltThumbnailWriter.tilt_jpeg(mic, thumbnails) if mic else None
             tilts.append({
                 'movie': int(float(d['rlnTomoTiltMovieIndex'])),
                 'angle': float(d['rlnTomoNominalStageTiltAngle']),
                 'name': name,
-                'mic': os.path.join(root, mic) if mic else None,
+                'mic': cls._rooted(root, mic) if mic else None,
                 'ps': ps,
                 'jpeg': jpeg,
                 'motion': cls._star_float(d, 'rlnAccumMotionTotal', True),

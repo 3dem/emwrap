@@ -1,6 +1,7 @@
 {
     "jobs": {
         "emw-import-ts": {"launcher": "emwrap.base.import_ts", "label": "EMwrap Import TS", "output": "EMwrap"},
+        "emw-test-queue": {"launcher": "emwrap.base.queue_test", "label": "Queue test", "output": "QueueTest", "visible": false},
         "emw-subset-ts": {"launcher": "emwrap.base.subset_ts", "label": "EMwrap Subset TS", "output": "EMwrap"},
         "emw-subset-particles": {"launcher": "emwrap.base.subset_particles", "label": "EMwrap Subset Particles", "output": "EMwrap"},
         "emw-tilt-analyze": {"launcher": "emwrap.base.tilt_analyze", "label": "EMwrap Tilt Analyze", "output": "EMwrap"},
