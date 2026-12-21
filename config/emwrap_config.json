@@ -23,6 +23,7 @@
         "emw-pytom-create_template": {"launcher": "emwrap.pytom.pytom_create_template", "label": "PyTom Create Template", "output": "PyTom"},
         "emw-pytom": {"launcher": "emwrap.pytom.pytom_pipeline", "label": "PyTom Template Matching", "output": "PyTom"},
         "emw-pytme": {"launcher": "emwrap.pytme.pytme_pipeline", "label": "pyTME Template Matching", "output": "PyTME"},
+        "emw-extract-coordinates": {"launcher": "emwrap.base.extract_coordinates", "label": "EMwrap Extract Coordinates", "output": "ExtractCoordinates"},
         "emw-warp-export_particles": {"launcher": "emwrap.warp.warp_export_particles", "label": "Warp Export Particles", "output": "WarpExportParticles"},
         "emw-relion-symmetrize_volume": {"launcher": "emwrap.relion.symmetrize_volume"},
         "emw-relion-mask_create": {"launcher": "emwrap.relion.mask_create"},
