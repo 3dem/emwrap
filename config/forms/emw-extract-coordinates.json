@@ -1,0 +1,171 @@
+{
+    "name": "emw-extract-coordinates",
+    "label": "EMwrap Extract Coordinates",
+    "help": "Extract coordinates again from the score maps of a template matching job (emw-pytom or emw-pytme) with another cut-off or particle diameter, without repeating the matching: e.g. more particles with a lower cut-off, or several sets to compare.\n\nThe program is recognised from the input: the extraction of that program is run on the score map of each tomogram, as its picking job does after the matching (*pytom_extract_candidates.py* for emw-pytom, *pytme postprocess* for emw-pytme). The score maps (Coordinates/*_scores.mrc and *_angles.mrc of PyTom, *_match.pickle of pyTME) stay in the picking job, that must be kept.\n\nThe values left empty are those of the picking job. Open the *Score cut-off* wizard to see how many particles a cut-off gives, in each tomogram and in the whole set, before running the job.\n\nOutput, as the picking jobs:\n*optimisation_set.star* (TomoCoordinates): particles.star (rlnTomoName, rlnCenteredCoordinateX/Y/ZAngst, rlnAngleRot/Tilt/Psi and the score, rlnLCCmax) and tomograms.star, with the STAR files of each tomogram in Coordinates/.",
+    "wizards": [
+        {
+            "id": "score_cutoff",
+            "label": "Score cut-off",
+            "adaptor": "emwrap.base.score_wizards.ExtractCoordinatesAdaptor",
+            "params": [
+                "false_positives"
+            ]
+        }
+    ],
+    "sections": [
+        {
+            "label": "Extraction",
+            "params": [
+                {
+                    "name": "input_coordinates",
+                    "label": "Input coordinates:",
+                    "paramClass": "PathParam",
+                    "pointerClass": "TomoCoordinates",
+                    "help": "optimisation_set.star of a template matching job (emw-pytom or emw-pytme), of another emw-extract-coordinates job or of a subset of one of them (emw-subset-particles): the score maps are then those of the picking job the coordinates come from. The coordinates of the input are not used, only its tomograms (e.g. those of a subset): the particles are extracted again from the score maps of those tomograms. They are taken inside the masks the picking job searched in, if it searched only inside masks (the masks of a subset made with other masks are not used); to filter the particles of any set with other masks, use emw-apply-mask or emw-subset-particles."
+                },
+                {
+                    "name": "particle_diameter",
+                    "label": "Particle diameter (A)",
+                    "paramClass": "FloatParam",
+                    "allowsEmpty": true,
+                    "help": "Particle diameter (A): two particles are not closer than its radius. Empty: the one of the picking job. Another diameter gives other peaks: the *Score cut-off* wizard shows them."
+                },
+                {
+                    "paramClass": "Line",
+                    "label": "Score cut-off:",
+                    "params": [
+                        {
+                            "name": "false_positives",
+                            "label": "False positives",
+                            "paramClass": "FloatParam",
+                            "allowsEmpty": true,
+                            "help": "Number of accepted false positives per tomogram: the score cut-off of each tomogram is computed from it and the statistics of its search (Rickgauer et al. 2017), as both programs do. 1 is a strict cut-off, a larger number lowers it and gives more particles (the *Score cut-off* wizard shows how many).\n\nA cut-off given here (this value and / or the score) replaces the one of the picking job; leave both empty to use the cut-off the picking job ran with (the one of its parameters or, when its particles go under it, e.g. a cut-off set by the launcher of the program, the one they show)."
+                        },
+                        {
+                            "name": "min_score",
+                            "label": "Score",
+                            "paramClass": "FloatParam",
+                            "allowsEmpty": true,
+                            "help": "Score cut-off, the same value for every tomogram. PyTom uses it instead of the false positives (-c); pyTME uses the largest of this score and the cut-off of the false positives (pyTME 0.3.3 only the false positives, if both are given). The scores depend on the tomogram, the template and the filters."
+                        }
+                    ]
+                },
+                {
+                    "name": "max_particles",
+                    "label": "Maximum number of particles",
+                    "paramClass": "IntParam",
+                    "allowsEmpty": true,
+                    "help": "At most this number of particles per tomogram, those of the highest scores. Empty: the one of the picking job."
+                },
+                {
+                    "label": "PyTom",
+                    "paramClass": "Group",
+                    "help": "Used only when the input comes from emw-pytom",
+                    "collapsed": true,
+                    "params": [
+                        {
+                            "name": "pytom.tophat_filter",
+                            "label": "Extract also with tophat filter?",
+                            "paramClass": "BooleanParam",
+                            "default": false,
+                            "help": "(--tophat-filter) Also write the particles extracted with the tophat filter, that keeps only the sharp peaks (Coordinates/*_particles_tophat.star). The output particles are those of the extraction without it."
+                        },
+                        {
+                            "name": "pytom.tophat_connectivity",
+                            "label": "Tophat connectivity:",
+                            "paramClass": "IntParam",
+                            "default": 1,
+                            "help": "(--tophat-connectivity)"
+                        }
+                    ]
+                },
+                {
+                    "label": "pyTME",
+                    "paramClass": "Group",
+                    "help": "Used only when the input comes from emw-pytme",
+                    "collapsed": true,
+                    "params": [
+                        {
+                            "paramClass": "Line",
+                            "label": "Distance (A):",
+                            "params": [
+                                {
+                                    "name": "pytme.min_distance",
+                                    "label": "Between peaks",
+                                    "paramClass": "FloatParam",
+                                    "allowsEmpty": true,
+                                    "help": "(--min-distance) Minimum distance (A) between peaks. Empty: the one of the picking job (by default, the particle radius)."
+                                },
+                                {
+                                    "name": "pytme.boundary_distance",
+                                    "label": "To edges",
+                                    "paramClass": "FloatParam",
+                                    "allowsEmpty": true,
+                                    "help": "(--min-boundary-distance) Minimum distance (A) of peaks to the tomogram edges. Empty: the one of the picking job."
+                                }
+                            ]
+                        },
+                        {
+                            "name": "pytme.mask_edges",
+                            "label": "Mask edges",
+                            "paramClass": "EnumParam",
+                            "default": "job",
+                            "choices": {
+                                "job": "As the picking job",
+                                "yes": "Yes",
+                                "no": "No"
+                            },
+                            "help": "(--mask-edges) Do not call peaks from scores computed from padded densities: without a distance to the edges, half of the template box is used."
+                        },
+                        {
+                            "name": "pytme.peak_caller",
+                            "label": "Peak caller",
+                            "paramClass": "EnumParam",
+                            "default": "job",
+                            "choices": {
+                                "job": "As the picking job",
+                                "PeakCallerMaximumFilter": "Maximum filter",
+                                "PeakCallerScipy": "Scipy",
+                                "PeakCallerFast": "Fast",
+                                "PeakCallerSort": "Sort",
+                                "PeakCallerRecursiveMasking": "Recursive masking"
+                            },
+                            "help": "(--peak-caller) Peak caller for local maxima identification. The counts of the *Score cut-off* wizard are those of the maximum filter."
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "label": "Compute",
+            "params": [
+                {
+                    "name": "cpus",
+                    "label": "Threads:",
+                    "paramClass": "IntParam",
+                    "default": 4,
+                    "help": "Number of tomograms extracted at the same time, also the CPUs reserved in the queue. Each one reads the maps of its tomogram into memory: about 3 times the size of the score map (e.g. 6-8 GB for 1024 x 1024 x 512)."
+                },
+                {
+                    "name": "gpus",
+                    "label": "GPUs",
+                    "help": "Only for the score maps of PyTom: set 1. The extraction runs in the CPU, but pytom_extract_candidates.py does not start in a node without a GPU, so one is reserved for the job. Leave empty for pyTME (no GPU is reserved)."
+                },
+                {
+                    "label": "Launchers",
+                    "paramClass": "Group",
+                    "help": "Launchers to use for the different programs",
+                    "collapsed": true,
+                    "params": [
+                        {
+                            "name": "launcher",
+                            "label": "PyTom / pyTME",
+                            "paramClass": "StringParam",
+                            "help": "Launcher of the program of the picking job (pytom_extract_candidates.py, or pytme postprocess). Leave empty to use the launcher of the picking job (its own 'launcher' param, else the EMWRAP_CONFIG default of that program)."
+                        }
+                    ]
+                }
+            ]
+        }
+    ]
+}

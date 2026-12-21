@@ -14,6 +14,7 @@
 # *
 # **************************************************************************
 
+import json
 import os
 import shutil
 import traceback
@@ -44,7 +45,8 @@ class PickingPipeline(ProcessingPipeline):
     Each tomogram is picked in its batch folder tmp/<date>_<index>_<tsName>.
     Tomograms that fail are registered as failed (the job continues), with
     their batch folder moved to failed_logs/, and on continue only the
-    tomograms not picked or failed before are picked.
+    tomograms not picked or failed before are picked. A job in which every
+    tomogram failed (none picked) ends as failed, see postrun.
     """
     # Program (EMWRAP_CONFIG['programs'] key), label for the logs and
     # sub-arguments (prefixes of the form params) of the wrapped program
@@ -55,6 +57,8 @@ class PickingPipeline(ProcessingPipeline):
     # Expected suffices of the program output files in one batch
     OUTPUT_SUFFICES = ['particles_default.star',
                        'particles_relion5.star']
+    # ... and of those written only with some options: kept if they are there
+    OPTIONAL_SUFFICES = []
 
     PARTICLES_COLUMNS = [
         'rlnTomoName',
@@ -142,10 +146,10 @@ class PickingPipeline(ProcessingPipeline):
             return self.join('Coordinates', f'{tsName}_{s}')
 
         found = {}  # suffix -> batch output file
-        for suffix in self.OUTPUT_SUFFICES:
+        for suffix in list(self.OUTPUT_SUFFICES) + list(self.OPTIONAL_SUFFICES):
             if files := batch.glob(f'output/*_{suffix}'):
                 found[suffix] = files[0]
-            else:
+            elif suffix in self.OUTPUT_SUFFICES:
                 missing.append(suffix)
 
         # tmp absolute path -> final project path
@@ -448,8 +452,12 @@ class PickingPipeline(ProcessingPipeline):
             self.log(f"Previously processed tomograms: "
                      f"{Color.cyan(len(self.outTable))}")
         else:
-            extraLabels = ['rlnCoordinatesMetadata', 'rlnParticleNumber']
-            self.outTable = Table(inTable.getColumnNames() + extraLabels)
+            # The input can already have them (e.g. the tomograms of
+            # another picking job, emw-extract-coordinates)
+            inLabels = inTable.getColumnNames()
+            extraLabels = [c for c in ('rlnCoordinatesMetadata', 'rlnParticleNumber')
+                           if c not in inLabels]
+            self.outTable = Table(inLabels + extraLabels)
 
         # Tomograms in tomograms.star or failed_tomograms.star are not
         # picked again, only new ones (remove failed_tomograms.star or
@@ -506,27 +514,36 @@ class PickingPipeline(ProcessingPipeline):
         from emwrap.base.wizards import to_bool
         return to_bool(args.get('apply_mask', False))
 
+    # Where the masks of the tomograms come from (for the log)
+    MASKS_OF = 'the input tomograms'
+
+    def _inputMask(self, row):
+        """ The mask of a tomogram (a row of the input tomograms), None if
+        it has none: the one of the input (emwTomoMask). """
+        from emwrap.base.apply_mask import MASK_COLUMN, NO_MASK
+        mask = getattr(row, MASK_COLUMN, None)
+        return None if mask in (NO_MASK, '', None) else mask
+
     def _logMasks(self):
         """ How many input tomograms have a mask (Apply mask). """
-        from emwrap.base.apply_mask import MASK_COLUMN, NO_MASK
+        from emwrap.base.apply_mask import MASK_COLUMN
         rows = list(StarFile.getTableFromFile('global', self.inTomoStar, guessType=False))
-        without = [r.rlnTomoName for r in rows
-                   if getattr(r, MASK_COLUMN, NO_MASK) in (NO_MASK, '', None)]
-        self.log(f"Apply mask: the masks of the input tomograms ({MASK_COLUMN}), "
+        without = [r.rlnTomoName for r in rows if self._inputMask(r) is None]
+        self.log(f"Apply mask: the masks of {self.MASKS_OF} ({MASK_COLUMN}), "
                  f"{Color.green(len(rows) - len(without))} of {len(rows)} tomograms")
         if without:
             self.log(Color.warn(f"{len(without)} tomograms without a mask are searched whole: "
                                 f"{', '.join(without)}"))
 
     def _tomogramMask(self, row, tomogram):
-        """ The mask of a tomogram on its grid (emwTomoMask of the input),
-        None if it has none: the whole tomogram is searched (logged, and no
-        mask in its command). Masks of another size are an error: pyTME would
-        silently ignore them. """
-        from emwrap.base.apply_mask import MASK_COLUMN, NO_MASK
+        """ The mask of a tomogram on its grid (_inputMask: emwTomoMask of
+        the input), None if it has none: the whole tomogram is searched
+        (logged, and no mask in its command). Masks of another size are an
+        error: pyTME would silently ignore them. """
+        from emwrap.base.apply_mask import MASK_COLUMN
         tomoName = row.rlnTomoName
-        mask = getattr(row, MASK_COLUMN, None)
-        if mask in (NO_MASK, '', None):
+        mask = self._inputMask(row)
+        if mask is None:
             self.log(Color.warn(f"Tomogram {tomoName} has no mask ({MASK_COLUMN}), "
                                 "searching the whole tomogram (no mask in its command)."))
             return None
@@ -580,3 +597,22 @@ class PickingPipeline(ProcessingPipeline):
             outputQueue = p.outputQueue
 
         self.addProcessor(outputQueue, self._output)
+
+    def postrun(self):
+        """ The job fails when every tomogram failed (some failed and none
+        is picked, also counting those of the previous runs): a job with
+        some tomograms picked ends well, with the others in
+        failed_tomograms.star. """
+        failed = sorted(self._failedTomoNames())
+        if not failed or self._processedTomoNames():
+            return
+        reasons = self.info.get('failed', {})
+        first = next((t for t in failed if reasons.get(t)), failed[0])
+        reason = reasons.get(first, 'see its log')
+        same = all(reasons.get(t) == reason for t in failed)
+        raise Exception(
+            f"{self.LABEL}: all the tomograms failed ({len(failed)}), none was picked. "
+            f"{'All' if same and len(failed) > 1 else first}: {reason}\n"
+            f"The logs of each tomogram are in {self.join('failed_logs')}. To try "
+            f"them again, remove {self.outFailedStar} (or some of its rows) and "
+            f"continue the job.")

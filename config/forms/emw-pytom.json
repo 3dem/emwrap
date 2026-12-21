@@ -112,6 +112,27 @@
                     "help": ""
                 },
                 {
+                    "paramClass": "Line",
+                    "label": "Score cut-off:",
+                    "params": [
+                        {
+                            "name": "pytom_extract.number-of-false-positives",
+                            "label": "False positives",
+                            "paramClass": "FloatParam",
+                            "default": 1,
+                            "allowsEmpty": true,
+                            "help": "(--number-of-false-positives) Number of accepted false positives per tomogram: the score cut-off is computed from it and the statistics of the search (Rickgauer et al. 2017). 1 (the default of pytom-match-pick) is a strict cut-off; a larger number lowers it and gives more particles (e.g. 10 for small particles such as nucleosomes). Leave empty for 1."
+                        },
+                        {
+                            "name": "pytom_extract.cut-off",
+                            "label": "Score",
+                            "paramClass": "FloatParam",
+                            "allowsEmpty": true,
+                            "help": "(-c/--cut-off) Score cut-off (LCCmax, between 0 and 1) used instead of the one computed from the false positives. Leave empty to use the false positives.\n\nThe scores depend on the tomogram, the template and the filters: use it only when the scores of the job are known (the rlnLCCmax and rlnCutOff columns of its particles)."
+                        }
+                    ]
+                },
+                {
                     "name": "pytom_extract.tophat-filter",
                     "label": "Extract also with tophat filter?",
                     "paramClass": "BooleanParam",

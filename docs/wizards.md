@@ -39,6 +39,19 @@ The wizards so far:
 - `ManualPickWizard`: particles picked by hand on the tomograms of a set
   (a position, a label and a confident flag per pick), used by
   `emw-manual-pick`; the wizard only picks, the job writes the set.
+- `ExtractCoordinatesWizard` (`emwrap/base/score_wizards.py`): the score
+  cut-off of the coordinates extracted again from the score maps of a
+  template matching job (PyTom or pyTME, recognised from the input), used
+  by `emw-extract-coordinates`. It shows how many particles a cut-off (a
+  number of false positives per tomogram, or a score) gives in each
+  tomogram and in the set, also for another particle diameter: the peaks of
+  a tomogram are found once from its score map for a diameter
+  (`emwrap/base/score_maps.py`, numpy only, kept in
+  `<project>/.emhub/score_maps`) and the counts of any cut-off come from
+  that list, so the UI asks for the tomograms one at a time (preview with
+  `analyse`). EMhub also opens it from the table of the coordinates of the
+  picking jobs (Create subset, with another cut-off), where OK launches the
+  job (see below).
 
 ## Architecture
 
@@ -475,12 +488,80 @@ them) and emflow displays them.
 - **Adaptor** (`ManualPickAdaptor`): the wand is on the `picks` table; OK
   sets its rows and `particle_diameter`.
 
+## Example: ExtractCoordinatesWizard
+
+- **Job** (`emwrap/base/extract_coordinates.py`, `emw-extract-coordinates`):
+  the coordinates of a template matching job (emw-pytom or emw-pytme,
+  another extraction of its score maps or a subset of one of them,
+  emw-subset-particles: the program is the one of the job with the score
+  maps, `PickingJob.jobChain`, and the tomograms those of the input)
+  extracted again with another cut-off or particle
+  diameter, without repeating the matching. The particles are taken inside
+  the masks of the tomograms of the picking job if it searched only inside
+  them
+  (there is no option for it: other masks are applied to a set with
+  emw-apply-mask or emw-subset-particles). The extraction is the one of each program
+  (`pytom_extract_candidates.py`, pyTME `postprocess`) on the score maps
+  of the picking job; empty params are those of the picking job, and a
+  cut-off given (`false_positives` and / or `min_score`) replaces both of
+  the picking job. Without one the cut-off is the one the picking job ran
+  with: the one of its params or, when its particles go under it (e.g. a
+  cut-off set by the launcher of the program), the one they show
+  (`score_maps.used_cutoff`). PyTom needs `gpus` 1: its program does not start in a
+  node without a GPU (the extraction itself runs in the CPU).
+- **Score maps** (`emwrap/base/score_maps.py`, numpy only): the peaks of a
+  tomogram as its program finds them (PyTom: the highest score and a box
+  of the particle diameter removed around it, and so on; pyTME: the local
+  maxima at the minimum distance, `PeakCallerMaximumFilter`), down to the
+  cut-off of `FLOOR_FALSE_POSITIVES`. The particles of any stricter
+  cut-off are the first ones of that list, so it is found once per
+  tomogram and peak settings (seconds) and kept in
+  `<project>/.emhub/score_maps/<job>/<tomogram>.<settings>.npz` (the lists
+  of the diameters tried are all kept).
+  Not in the counts: the tophat filter of PyTom and the other peak callers
+  of pyTME.
+- **Wizard** (`emwrap/base/score_wizards.py`): inputs `coordinates` and the
+  extraction params of the form, and `tomograms` (the param `tomo_names`,
+  not one of the job: the names of the tomograms a host opens the wizard
+  for, e.g. those selected in a table). `prepare()` lists the tomograms of
+  the input coordinates (those asked for; with their pane, mask and whether
+  they have a score map),
+  the cut-off of the job of the input coordinates and the tomograms
+  already analysed. Without a cut-off in the form the wizard starts at the
+  one of that job: the one of its params or, when its particles go under
+  it (the job ran with another one, e.g. set by the launcher of the
+  program), the one they show (`score_maps.used_cutoff`: from the lowest
+  particle of each tomogram and the noise of its scores; `jobCutoff.about`),
+  so the first counts are the particles of the input.
+  `preview()` analyses the tomograms asked (`analyse`) for the particle
+  diameter of the UI, and returns for each analysed tomogram the particles
+  at the cut-off with that cut-off both ways (its score and the false
+  positives it accepts there: a number of false positives gives each
+  tomogram its own score, from the noise of its map; a score is the same
+  in all), the curves of particles against false positives and against
+  score, and the peaks of one tomogram (`tomogram`). `finalize()` asks for
+  one of the two cut-offs.
+- **UI** (`ExtractCoordinatesWizard.tsx`): see the emflow-components skill.
+- **Adaptor** (`ExtractCoordinatesAdaptor`): the wand is on the Score
+  cut-off line; OK sets `false_positives`, `min_score` (one of them, the
+  other is emptied), `max_particles`, `particle_diameter` and, for PyTom,
+  `gpus` to 1 when empty.
+- **From the results**: in EMhub the table of the coordinates of these
+  jobs (and of their subsets; `emhub/data/processing/picking_scores.py`)
+  has "Create subset" → "Another score cut-off…", which opens this wizard
+  for the tomograms left checked (`tomo_names`) and launches the job with
+  its values, in the queue of the picking job. With tomograms unchecked,
+  an emw-subset-particles job with the checked ones is launched first and
+  the extraction is scheduled on its coordinates.
+
 ## Tests
 
 ```bash
 python -m unittest emwrap.tests.test_wizards
 python -m unittest emwrap.tests.test_mask_draw
 python -m unittest emwrap.tests.test_manual_pick
+python -m unittest emwrap.tests.test_score_maps
+python -m unittest emwrap.tests.test_extract_coordinates
 ```
 
 The tests build a temporary project with STAR and MRC files and check form

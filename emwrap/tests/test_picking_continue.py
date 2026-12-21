@@ -22,6 +22,8 @@ failed_logs and, on continue, picked and failed tomograms skipped while
 the remaining and new ones are picked.
 """
 
+import contextlib
+import io
 import os
 import tempfile
 import threading
@@ -148,6 +150,12 @@ class TestPickingContinue(unittest.TestCase):
         job.run()
 
     @staticmethod
+    def _status():
+        """ The status file of the job (RELION convention). """
+        status, = [f for f in os.listdir('Picking') if f.startswith('RELION_JOB_')]
+        return status.replace('RELION_JOB_', '')
+
+    @staticmethod
     def _names(fn, table):
         if not os.path.exists(fn):
             return []
@@ -174,6 +182,8 @@ class TestPickingContinue(unittest.TestCase):
         th.join()
         self._check(picked=['TS_01', 'TS_03', 'TS_04'], failed=['TS_02'])
         self.assertEqual(sorted(FakePicker.picked), ['TS_01', 'TS_03', 'TS_04'])
+        # Some tomograms picked: the job ends well
+        self.assertEqual(self._status(), 'EXIT_SUCCESS')
 
         # Continue: picked and failed tomograms are skipped, the new ones
         # (before starting and while running) are picked
@@ -192,6 +202,31 @@ class TestPickingContinue(unittest.TestCase):
         self.assertEqual(FakePicker.picked, [])
         self._check(picked=['TS_01', 'TS_03', 'TS_04', 'TS_05', 'TS_06', 'TS_07'],
                     failed=['TS_02'])
+
+    def test_all_failed(self):
+        """ A job in which every tomogram failed ends as failed (not with
+        some of them picked, see above), also when it is continued without
+        trying them again. """
+        FakePicker.FAIL = {'TS_01', 'TS_02'}
+        self._addInput('TS_01', 'TS_02')
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self._run()
+        self._check(picked=[], failed=['TS_01', 'TS_02'])
+        self.assertEqual(self._status(), 'EXIT_FAILURE')
+        self.assertIn('all the tomograms failed (2), none was picked', err.getvalue())
+        self.assertIn('fake picking error for TS_01', err.getvalue())
+        with contextlib.redirect_stderr(io.StringIO()):
+            self._run()
+        self.assertEqual(self._status(), 'EXIT_FAILURE')
+
+        # Tried again (failed_tomograms.star removed), one is picked
+        FakePicker.FAIL = {'TS_02'}
+        os.remove('Picking/failed_tomograms.star')
+        self._run()
+        self.assertEqual(self._status(), 'EXIT_SUCCESS')
+        self.assertEqual(self._names('Picking/tomograms.star', 'global'), ['TS_01'])
+        self.assertEqual(self._names('Picking/failed_tomograms.star', 'global'), ['TS_02'])
 
     def test_continue_repicks_unregistered(self):
         """ A tomogram whose particles were written but that was not
