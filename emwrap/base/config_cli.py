@@ -126,13 +126,16 @@ def check_config():
                         f"error(s):\n  " + '\n  '.join(errors))
 
 
-def _print_steps(steps):
+def _print_steps(steps, max_lines=None):
     colors = {'ok': Color.green, 'error': Color.red, 'skipped': str, 'pending': str}
     for s in steps:
         status = colors.get(s['status'], Color.warn)(s['status'].upper())
         print(f"{s['label']:<18}{status}  {s['message']}")
-        for line in (s['output'] or '').splitlines():
+        lines = (s['output'] or '').splitlines()
+        for line in lines[:max_lines]:
             print(f"    {line}")
+        if max_lines and len(lines) > max_lines:
+            print(f"    ... ({len(lines) - max_lines} more lines)")
 
 
 def test_queue(name, cpus=1, gpus=0, submit=False, wait=900):
@@ -168,9 +171,9 @@ def _submit_test(queue, cpus, gpus, wait):
           f"in {status['folder']}\n")
     start, shown = time.time(), None
     while True:
-        line = (status['state'], status['inspect'])
-        if line != shown:
-            _print_steps(status['steps'])
+        line = (status['state'], status['steps'][1]['message'])
+        if line != shown:  # When the state of the job changes
+            _print_steps(status['steps'], max_lines=12)
             print()
             shown = line
         if status['state'] in ('done', 'failed') or time.time() - start > wait:
@@ -201,4 +204,4 @@ def queue_tests(name=None, delete=False):
     for t in tests:
         print(f"\n>>> {Color.bold(t['id'])} (queue {t['queue']}, cluster job "
               f"{t['job_id'] or '-'})\n")
-        _print_steps(test_status(t['id'])['steps'])
+        _print_steps(test_status(t['id'])['steps'], max_lines=12)

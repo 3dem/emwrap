@@ -199,13 +199,36 @@ def _write_json(path, data):
     os.replace(tmp, path)
 
 
-def _tail(path, max_lines=60):
+def _tail(path, head=150, tail=60):
+    """ The text of a job output file: its first and last lines when long
+    (the scheduler may add a long report at the end, e.g. LSF). """
     try:
         with open(path, errors='replace') as f:
             lines = f.readlines()
     except OSError:
         return None
-    return ''.join(lines[-max_lines:])
+    if len(lines) > head + tail:
+        lines = lines[:head] + [f'... ({len(lines) - head - tail} lines)\n'] + lines[-tail:]
+    return ''.join(lines)
+
+
+def _same_path(a, b):
+    return bool(a and b) and os.path.realpath(a) == os.path.realpath(b)
+
+
+def _inspect_summary(r):
+    """ A line for the output of a queue 'inspect' command: the state of
+    the job (and the verdict) for the JSON of lsf_inspect_job.sh. """
+    data = r.get('data') if r.get('format') == 'json' else None
+    if isinstance(data, dict) and isinstance(data.get('job'), dict):
+        job = data['job']
+        line = str(job.get('status') or '?')
+        if job.get('exec_host'):
+            line += f" on {job['exec_host']}"
+        verdict = (data.get('verdict') or {}).get('summary')
+        return f"{line}: {verdict}" if verdict else line
+    return r.get('command') or ''
+
 
 
 def _tests_dir(create=False):
@@ -351,7 +374,7 @@ def test_status(test_id, inspect=True):
             r = ClusterJob.inspect(queue['inspect'], job_id, timeout=30)
             text = r.get('text') if r.get('format') == 'text' else json.dumps(r.get('data'), indent=2)
             status['inspect'] = text
-            step('scheduler', 'Scheduler', 'ok', f"{r.get('command')}", text or '')
+            step('scheduler', 'Scheduler', 'ok', _inspect_summary(r), text or '')
         except Exception as e:
             step('scheduler', 'Scheduler', 'warning', f"Inspect failed: {e}")
     else:
@@ -382,7 +405,7 @@ def test_status(test_id, inspect=True):
             notes.append(f"emwrap {result['emwrap']} on the node, {__version__} here.")
             st = st if st == 'error' else 'warning'
         site_file = ProcessingConfig.get_site_config_file()
-        if site_file and result.get('site_file') != site_file:
+        if site_file and not _same_path(result.get('site_file'), site_file):
             notes.append(f"EMWRAP_CONFIG on the node: {result.get('emwrap_config') or 'not set'}.")
             st = st if st == 'error' else 'warning'
         missing = [p['name'] for p in result.get('programs', []) if p['status'] != 'ok']
@@ -392,10 +415,13 @@ def test_status(test_id, inspect=True):
         env = result.get('env') or {}
         node = env.get('node') or {}
         ngpus = len(node.get('gpus') or [])
+        gpus = env.get('gpus') or 0
         step('node', 'Node', st,
-             f"{env.get('host') or result.get('host')}: {node.get('cpus')} CPUs, "
-             f"{ngpus} GPU(s) in the node, CUDA_VISIBLE_DEVICES="
-             f"{env.get('cuda_visible_devices') or '-'}.", '\n'.join(notes))
+             f"{env.get('host') or result.get('host')}: {env.get('cpus')} of "
+             f"{node.get('cpus')} CPUs, {gpus} of {ngpus} GPU(s)"
+             + (f" ({env['gpu_type']})" if gpus and env.get('gpu_type') else '')
+             + f", CUDA_VISIBLE_DEVICES={env.get('cuda_visible_devices') or '-'}.",
+             '\n'.join(notes))
     return status
 
 
@@ -458,11 +484,15 @@ def node_report():
         report['user'] = getpass.getuser()
     except Exception:
         report['user'] = None
-    if hasattr(os, 'sched_getaffinity'):
-        cpus = len(os.sched_getaffinity(0))
-    else:
-        cpus = os.cpu_count()
-    env = ComputingEnv.collect(cpus=cpus)
+    # The CPUs given by the scheduler (it may not pin them to the job)
+    cpus = next((int(os.environ[v]) for v in ('LSB_DJOB_NUMPROC', 'SLURM_CPUS_PER_TASK')
+                 if str(os.environ.get(v, '')).isdigit()), None)
+    if cpus is None:
+        cpus = (len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity')
+                else os.cpu_count())
+    # The GPUs given by the scheduler: the visible ones (CUDA ids)
+    visible = [v for v in os.environ.get('CUDA_VISIBLE_DEVICES', '').split(',') if v.strip()]
+    env = ComputingEnv.collect(gpu_ids=range(len(visible)), cpus=cpus)
     report.update(env=env, host=env.get('host'))
     try:
         report['site_file'] = ProcessingConfig.get_site_config_file()
