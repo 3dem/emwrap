@@ -29,6 +29,7 @@ import os
 import pickle
 import tempfile
 import unittest
+from unittest import mock
 
 import mrcfile
 import numpy as np
@@ -646,6 +647,33 @@ class TestWizard(_Project):
         self.assertEqual([(t['name'], t['picks']) for t in data['tomograms']], [('TS_02', 3)])
         # The cut-off of the extraction the subset comes from
         self.assertEqual(prepared['inputs']['false_positives'], 50.0)
+
+    def test_no_tomogram_of_the_picking_job(self):
+        # A set whose tomograms are not those of the picking job
+        self._job('Subset/job007', 'emw-subset-particles', {
+            'input_set': 'PyTME/job002/optimisation_set.star'},
+            picks=(4,), names=('TS_09',))
+        with self.assertRaisesRegex(WizardError, 'None of the tomograms of Subset/job007'):
+            self._open({'input_coordinates': 'Subset/job007/optimisation_set.star'})
+
+    def test_preview_with_a_bad_tomogram(self):
+        # Whatever fails in a tomogram (e.g. a score map that can not be
+        # read) is a warning: the others are counted
+        params = {'input_coordinates': 'PyTom/job001/optimisation_set.star'}
+        _, wizard, prepared = self._open(params)
+        found = sm.candidates
+
+        def _candidates(job, name, settings, **kwargs):
+            if name == 'TS_02':
+                raise ValueError('Unrecognised machine stamp')
+            return found(job, name, settings, **kwargs)
+
+        outputs = {'false_positives': 100, 'min_score': None, 'max_particles': None,
+                   'analyse': ['TS_01', 'TS_02']}
+        with mock.patch('emwrap.base.score_wizards.candidates', _candidates):
+            result = wizard.preview(outputs, prepared)
+        self.assertEqual(sorted(result['data']['counts']), ['TS_01'])
+        self.assertEqual(result['warnings'], ['TS_02: Unrecognised machine stamp'])
 
     def test_preview_and_finalize(self):
         params = {'input_coordinates': 'PyTom/job001/optimisation_set.star'}

@@ -62,6 +62,7 @@ import math
 import os
 import pickle
 import pickletools
+import threading
 
 import numpy as np
 
@@ -569,7 +570,8 @@ class Candidates:
 
     def save(self, path, key):
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = f'{path}.{os.getpid()}.tmp.npz'
+        # (unique per thread: the EMhub server may find the same peaks twice)
+        tmp = f'{path}.{os.getpid()}.{threading.get_ident()}.tmp.npz'
         np.savez_compressed(
             tmp, scores=self.scores, xyz=self.xyz, rank=self.rank,
             meta=json.dumps({'program': self.program, 'sigma': self.sigma,
@@ -1272,7 +1274,7 @@ def score_map_mrc(job, tsName, angpix=None):
                 data[z0:z0 + block, y0:y0 + block, x0:x0 + block] = (
                     slab[:, y0:y0 + block, z0:z0 + block].transpose(2, 1, 0))
     os.makedirs(job.join(folder), exist_ok=True)
-    tmp = f'{dstPath}.{os.getpid()}.tmp'
+    tmp = f'{dstPath}.{os.getpid()}.{threading.get_ident()}.tmp'
     try:
         with mrcfile.new(tmp, overwrite=True) as mrc:
             mrc.set_data(data)

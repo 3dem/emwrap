@@ -174,6 +174,9 @@ class ExtractCoordinatesWizard(Wizard):
                 'picks': picks.get(t['name'], 0), 'scores': scores,
                 'analysed': scores and loaded_candidates(job, t['name'], settings) is not None,
             })
+        if not tomograms:
+            raise WizardError(f"None of the tomograms of {inputDir} is in "
+                              f"{job.jobDir}/tomograms.star.")
         if len(missing) == len(tomograms):
             raise WizardError(
                 f"The score maps of {job.jobDir} were not found (Coordinates/"
@@ -262,10 +265,12 @@ class ExtractCoordinatesWizard(Wizard):
         warnings = []
         for name in outputs.get('analyse') or []:
             if name in names:
+                # Whatever fails in one tomogram (its score map, its mask)
+                # is a warning: the others are still counted
                 try:
                     candidates(job, name, settings)
-                except ScoreMapError as e:
-                    warnings.append(f"{name}: {e}")
+                except Exception as e:
+                    warnings.append(f"{name}: {str(e) or type(e).__name__}")
 
         found = {}
         for name in names:
