@@ -124,3 +124,26 @@ def check_config():
         sys.stdout.flush()  # The tables above, before the error
         raise Exception(f"Configuration is not valid, {len(errors)} "
                         f"error(s):\n  " + '\n  '.join(errors))
+
+
+def test_queue(name, cpus=1, gpus=0):
+    """ Print the dry run of a queue (emwrap.base.queue_test.dry_run): each
+    step with its output, the submit command and the job script. Raises
+    when a step fails. """
+    from .queue_test import dry_run, find_queue
+
+    result = dry_run(find_queue(name), cpus=cpus, gpus=gpus)
+    colors = {'ok': Color.green, 'error': Color.red, 'skipped': str}
+    print(f"\n>>> {Color.warn('DRY RUN')} of queue {Color.bold(name)}\n")
+    for s in result['steps']:
+        status = colors.get(s['status'], Color.warn)(s['status'].upper())
+        print(f"{s['label']:<18}{status}  {s['message']}")
+        for line in (s['output'] or '').splitlines():
+            print(f"    {line}")
+    if result['script'] is not None:
+        print(f"\n>>> {Color.warn('SUBMIT')}\n\n{result['submit_cmd']}")
+        print(f"\n>>> {Color.warn('JOB SCRIPT')} ({result['script_file']})\n")
+        print(result['script'])
+    if not result['ok']:
+        sys.stdout.flush()
+        raise Exception(f"The dry run of queue '{name}' failed.")

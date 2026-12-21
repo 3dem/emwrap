@@ -1632,7 +1632,9 @@ class ProjectManager(FolderManager):
         with open(self.join(jobId, 'command.txt')) as f:
             return f.readline().strip()
 
-    def __fixMapping(self, cluster, path):
+    @staticmethod
+    def _mapPath(cluster, path):
+        """ The path as the cluster sees it (the 'mappings' of the queue). """
         for k, v in cluster.get('mappings', {}).items():
             if path.startswith(k):
                 return path.replace(k, v)
@@ -1769,11 +1771,22 @@ class ProjectManager(FolderManager):
             eprint(msg)
             return None
 
-        qparams = self._queueParams(queue, job_params)
+        return self.renderQueueSubmission(queue, cmd, job_params, folder_path,
+                                          self.path, job_id=job_id)
+
+    @classmethod
+    def renderQueueSubmission(cls, queue, cmd, job_params, folder_path,
+                              working_dir, job_id=None):
+        """ The job script and the submit command of a job for a queue
+        entry (variables expanded), without writing or running anything.
+        Used by _prepareQueueSubmission and by the queue dry run
+        (emwrap.base.queue_test), which renders a queue not saved yet. """
+        qname = queue['name']
+        qparams = cls._queueParams(queue, job_params)
 
         script_file = os.path.join(folder_path, 'job.script')
         script_log = os.path.join(folder_path, 'job.log')
-        gpus = self._count_job_gpus(job_params)
+        gpus = cls._count_job_gpus(job_params)
 
         cpus = count_job_cpus(job_params)
 
@@ -1783,7 +1796,7 @@ class ProjectManager(FolderManager):
             cores_per_gpu = int(queue.get('cores_per_gpu', 10))
             cpus = max(cpus, gpus * cores_per_gpu)
 
-        gpu_line = self._gpu_line(queue, gpus, gpu_type, qparams) if gpus else ''
+        gpu_line = cls._gpu_line(queue, gpus, gpu_type, qparams) if gpus else ''
 
         if cpus == 0:
             raise Exception("Neither CPUs nor GPUs are set. Please set at least one of them.")
@@ -1799,7 +1812,7 @@ class ProjectManager(FolderManager):
             'gpu_line': gpu_line,
             'gpus': gpus,
             'cpus': cpus,
-            'working_dir': self.path,
+            'working_dir': working_dir,
             'job_out': os.path.join(folder_path, 'run.out'),
             'job_err': os.path.join(folder_path, 'run.err')
         })
@@ -1808,8 +1821,8 @@ class ProjectManager(FolderManager):
         with open(template_path, 'r') as f:
             template = f.read()
 
-        script_content = self._format_queue_template(template, template_path, qparams)
-        mapped_script = self.__fixMapping(queue, script_file)
+        script_content = cls._format_queue_template(template, template_path, qparams)
+        mapped_script = cls._mapPath(queue, script_file)
         submit_cmd = queue['submit'].format(job_script=mapped_script)
 
         return {
