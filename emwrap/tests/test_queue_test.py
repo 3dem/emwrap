@@ -23,6 +23,7 @@ needed:
 import json
 import os
 import shutil
+import sys
 import tempfile
 import unittest
 import unittest.mock
@@ -139,6 +140,84 @@ class TestQueueDryRun(unittest.TestCase):
                          'bsub {job_script}')
         with self.assertRaises(Exception):
             queue_test.find_queue('missing', text)
+
+
+FAKE_SUBMIT = """#!/bin/bash
+# Fake scheduler: run the job script now, print a job id
+bash "$1" > /dev/null 2>&1
+echo 4242
+"""
+
+FAKE_TEMPLATE = """#!/bin/bash
+cd {working_dir}
+{command} > {job_out} 2> {job_err}
+"""
+
+
+class TestQueueTestJob(unittest.TestCase):
+    """ The test job, submitted with a fake scheduler that runs it. """
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='emwrap_qjob_')
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        submit = os.path.join(self.tmp, 'submit.sh')
+        template = os.path.join(self.tmp, 'template.txt')
+        for path, text in ((submit, FAKE_SUBMIT), (template, FAKE_TEMPLATE)):
+            with open(path, 'w') as f:
+                f.write(text)
+        os.chmod(submit, 0o755)
+        self.queue = {'name': 'fake', 'template': template,
+                      'submit': f'{submit} {{job_script}}',
+                      'cancel': '/bin/echo {job_id}'}
+        config = {'queues': [self.queue],
+                  'jobs': {'emw-test-queue': {'launcher': 'emwrap.base.queue_test'}},
+                  'programs': {'EMWRAP': {'launcher': f'{sys.executable} -m emwrap.tomo --launch'}}}
+        for target, value in (('_get_config', lambda key='', default=None:
+                               config.get(key, default or {}) if key else config),
+                              ('get_site_dir', lambda: self.tmp)):
+            patch = unittest.mock.patch.object(ProcessingConfig, target, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_submit_status_delete(self):
+        status = queue_test.submit_test(self.queue, cpus=2)
+        self.assertEqual(status['state'], 'done', status['steps'])
+        self.assertEqual(status['job_id'], '4242')
+        steps = {s['id']: s['status'] for s in status['steps']}
+        self.assertEqual(steps['submit'], 'ok')
+        self.assertEqual(steps['run'], 'ok')
+        self.assertIn('node', steps)
+        self.assertIn('Computing environment', status['run_out'])
+        result = status['result']
+        self.assertEqual(result['host'], status['result']['env']['host'])
+        folder = os.path.join(self.tmp, '.queue-tests', status['id'], 'Test001')
+        self.assertTrue(os.path.exists(os.path.join(folder, 'job.id')))
+        self.assertEqual([t['id'] for t in queue_test.list_tests('fake')], [status['id']])
+        self.assertEqual(queue_test.list_tests('other'), [])
+        self.assertEqual(queue_test.delete_tests('fake'), 1)
+        self.assertEqual(queue_test.list_tests(), [])
+
+    def test_submit_without_job_id(self):
+        self.queue['submit'] = '/bin/echo submitted {job_script}'
+        status = queue_test.submit_test(self.queue)
+        self.assertEqual(status['state'], 'failed')
+        self.assertIsNone(status['job_id'])
+        submit = status['steps'][0]
+        self.assertEqual(submit['status'], 'error')
+        self.assertIn('printed no job id', submit['message'])
+        self.assertIn('submitted', submit['output'])  # The raw output
+
+    def test_submit_refused(self):
+        with self.assertRaises(Exception):
+            queue_test.submit_test({'name': 'None'})
+        del self.queue['submit']
+        with self.assertRaisesRegex(Exception, 'Fix the queue settings'):
+            queue_test.submit_test(self.queue)
+
+    def test_invalid_test_id(self):
+        for tid in ('../x', 'fake', 'fake-20261221-110126'):
+            with self.assertRaises(Exception):
+                queue_test.test_status(tid)
 
 
 if __name__ == '__main__':

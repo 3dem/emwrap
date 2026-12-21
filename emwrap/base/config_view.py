@@ -223,7 +223,8 @@ def _view_rows(config, layer, layers):
         details = conf.get('label', '')
         if layer == SITE and 'launcher' not in conf:
             details = ', '.join(f'{k}: {json.dumps(v)}' for k, v in conf.items())
-        if status == 'ok' and layer != SITE:
+        # Hidden jobs (e.g. emw-test-queue) are not created from a form
+        if status == 'ok' and layer != SITE and mconf.get('visible', True):
             form = (ProcessingConfig.get_job_form_file(name) if layer != BUILTIN else
                     os.path.join(ProcessingConfig.get_forms_dir(), f'{name}.json'))
             if not os.path.exists(form):

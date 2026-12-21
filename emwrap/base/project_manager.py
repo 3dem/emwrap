@@ -1833,6 +1833,13 @@ class ProjectManager(FolderManager):
             'submit_cmd': submit_cmd,
         }
 
+    @staticmethod
+    def parseSubmitOutput(stdout):
+        """ The cluster job id printed by the 'submit' command of a queue
+        (only digits, see lsf_submit.sh / slurm_submit.sh), else None. """
+        job_id = (stdout or '').strip()
+        return job_id if job_id.isdigit() else None
+
     def _executeQueueSubmission(self, submission):
         script_file = submission['script_file']
         script_log = submission['script_log']
@@ -1848,8 +1855,8 @@ class ProjectManager(FolderManager):
         try:
             result = subprocess.run(shlex.split(submit_cmd), check=True,
                                     capture_output=True, text=True)
-            job_id = result.stdout.strip()
-            if not job_id.isdigit():
+            job_id = self.parseSubmitOutput(result.stdout)
+            if not job_id:
                 raise Exception(f"Unexpected submission output: {result.stdout}")
             self._log(f"Submission successful, JOB_ID: {job_id}",
                       jobFile=script_log, flush=True)
