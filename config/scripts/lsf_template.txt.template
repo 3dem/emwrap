@@ -1,19 +1,21 @@
 #!/bin/bash
-#BSUB -P emwrap-tomo
-{gpu_line}
-#BSUB -R "rusage[mem=5000]"
-#BSUB -q {queue_name}
+# Job script of an emwrap job for an LSF cluster (bsub < job.script).
+# Values in curly braces are filled in when the job is submitted: the
+# built-in ones and the params of the queue in the site config. A literal
+# brace or a shell variable in braces is written doubled, e.g. ${{HOME}}.
+#BSUB -q {lsf_queue}
 #BSUB -n {cpus}
-#BSUB -R "span[ptile={cpus}]"
-#BSUB -e {working_dir}/{jobId}/run.err -o {working_dir}/{jobId}/run.out
+#BSUB -R "span[hosts=1] rusage[mem={mem_per_cpu}]"
+#BSUB -W {walltime}
+{gpu_line}
+#BSUB -o {job_out}
+#BSUB -e {job_err}
 
 cd {working_dir}
 
-hostname -f
+echo "Running on $(hostname -f), LSF job $LSB_JOBID"
 
-# For debugging, avoid cleanning temporary batch folders
-export EMWRAP_CLEAN=0
-source /etc/bashrc.modules
+# Load here the environment the jobs need, if the launchers do not do it,
+# e.g. module load cuda
 
 {command}
-

@@ -5,33 +5,70 @@
             "name": "None"
         },
         {
-            "name": "cryo",
+            "name": "lsf",
+            "label": "LSF cluster",
             "template": "${SCRIPTS}/lsf_template.txt",
             "submit": "${SCRIPTS}/lsf_submit.sh {job_script}",
             "cancel": "bkill {job_id}",
+            "inspect": "bjobs -l {job_id}",
+            "gpu_line": "#BSUB -gpu \"num={gpus}:mode=shared\"",
+            "cores_per_gpu": 8,
             "params": [
                 {
-                    "name": "gpu_type",
-                    "label": "GPU type",
-                    "help": "Select the GPU type if you need an specific one for this job.",
-                    "default": "any",
-                    "paramClass": "EnumParam",
-                    "choices": ["any", "V100", "A100"]
+                    "name": "lsf_queue",
+                    "label": "Queue",
+                    "help": "LSF queue the job is submitted to (bsub -q).",
+                    "default": "normal",
+                    "paramClass": "StringParam"
+                },
+                {
+                    "name": "mem_per_cpu",
+                    "label": "Memory per CPU (MB)",
+                    "help": "Memory reserved for each CPU (rusage[mem]), in the units of LSF_UNIT_FOR_LIMITS (usually MB).",
+                    "default": 4000,
+                    "paramClass": "IntParam"
+                },
+                {
+                    "name": "walltime",
+                    "label": "Run time limit",
+                    "help": "Maximum run time as hours:minutes (bsub -W).",
+                    "default": "24:00",
+                    "paramClass": "StringParam"
                 }
             ]
         },
         {
-            "name": "cryo_core",
-            "template": "${SCRIPTS}/lsf_template.txt",
-            "submit": "${SCRIPTS}/lsf_submit.sh {job_script}",
-            "cancel": "bkill {job_id}"
-        },
-        {
-            "name": "rtx5000",
-            "template": "${SCRIPTS}/slurm_rtx5000_template.txt",
+            "name": "slurm",
+            "label": "SLURM cluster",
+            "template": "${SCRIPTS}/slurm_template.txt",
             "submit": "${SCRIPTS}/slurm_submit.sh {job_script}",
             "cancel": "scancel {job_id}",
-            "gpu_line": "#SBATCH --gres=gpu:{gpus}"
+            "inspect": "scontrol show job {job_id}",
+            "gpu_line": "#SBATCH --gres=gpu:{gpus}",
+            "cores_per_gpu": 8,
+            "params": [
+                {
+                    "name": "partition",
+                    "label": "Partition",
+                    "help": "SLURM partition the job is submitted to (sbatch --partition).",
+                    "default": "gpu",
+                    "paramClass": "StringParam"
+                },
+                {
+                    "name": "mem_per_cpu",
+                    "label": "Memory per CPU (MB)",
+                    "help": "Memory reserved for each CPU (sbatch --mem-per-cpu), in MB.",
+                    "default": 4000,
+                    "paramClass": "IntParam"
+                },
+                {
+                    "name": "walltime",
+                    "label": "Run time limit",
+                    "help": "Maximum run time as days-hours:minutes:seconds or hours:minutes:seconds (sbatch --time).",
+                    "default": "1-00:00:00",
+                    "paramClass": "StringParam"
+                }
+            ]
         }
     ],
     "programs": {
