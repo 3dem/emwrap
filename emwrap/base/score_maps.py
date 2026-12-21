@@ -1106,12 +1106,14 @@ def candidates(job, tsName, settings, cache=True):
 USED_CUTOFF_TOMOGRAMS = 50
 
 
-def tomogram_noise(job, tsName, settings):
+def tomogram_noise(job, tsName, settings, compute=False):
     """ (standard deviation, search space) of the scores of a tomogram,
     what its false positives are counted with, when they are known without
     reading its score map: those PyTom wrote (the job json of the
     tomogram) or, for pyTME, those of its candidates already found for
-    these settings. None if they are not known. """
+    these settings. None if they are not known. compute: for pyTME, the
+    candidates not found yet are found now (its score map is read, some
+    seconds, and they are kept as those of the wizard). """
     try:
         if job.program == PYTOM:
             with open(job.join(job.coordsFile(tsName, 'job.json'))) as f:
@@ -1123,13 +1125,20 @@ def tomogram_noise(job, tsName, settings):
             with np.load(cache_path(job, tsName, settings), allow_pickle=False) as npz:
                 meta = json.loads(str(npz['meta']))
             if meta.get('key') != key or meta.get('version') != CACHE_VERSION:
-                return None
+                raise KeyError('other settings')
             sigma, searchSpace = float(meta['sigma']), float(meta['searchSpace'])
     except Exception:
-        return None
+        if not compute or job.program == PYTOM:
+            return None
+        try:
+            found = candidates(job, tsName, settings)
+            sigma, searchSpace = found.sigma, found.searchSpace
+        except Exception:
+            return None
     if not (math.isfinite(sigma) and sigma > 0 and searchSpace > 0):
         return None
     return sigma, searchSpace
+
 
 
 def _round_up(value, digits=2):
@@ -1141,7 +1150,7 @@ def _round_up(value, digits=2):
     return float(f'{math.ceil(value * (1 - 1e-3) / step) * step:.{digits}g}')
 
 
-def used_cutoff(job, scores, settings):
+def used_cutoff(job, scores, settings, compute=False):
     """ The cut-off the particles of a job show, when it is not the one of
     its settings: a job may run with another cut-off than its params say
     (e.g. one set by the launcher of the program), and then it has
@@ -1161,7 +1170,12 @@ def used_cutoff(job, scores, settings):
     can not be told (no particles, the noise of the tomograms not known).
 
     Not used: the tomograms with as many particles as the maximum (their
-    lowest particle is not at the cut-off). """
+    lowest particle is not at the cut-off).
+
+    compute: the noise of the tomograms that is not known yet is found now
+    (pyTME: their score maps are read, see tomogram_noise), so the answer
+    is the same whatever was looked at before. For a job; without it only
+    what is known is used (quick, for a page). """
     rows = []
     for tomo in job.tomograms():
         values = scores.get(tomo['name'])
@@ -1169,7 +1183,7 @@ def used_cutoff(job, scores, settings):
             continue
         if settings.max_particles and len(values) >= settings.max_particles:
             continue
-        noise = tomogram_noise(job, tomo['name'], settings)
+        noise = tomogram_noise(job, tomo['name'], settings, compute=compute)
         if noise is None:
             continue
         rows.append((float(np.min(values)),) + noise)
@@ -1198,17 +1212,18 @@ def used_cutoff(job, scores, settings):
     return {'false_positives': falsePositives, 'tomograms': len(rows)}
 
 
-def used_settings(job, jobDir, scores=None):
+def used_settings(job, jobDir, scores=None, compute=False):
     """ (the extraction settings of a job with coordinates from the score
     maps of this picking job, with the cut-off its particles show when it
     is another one; that cut-off, see used_cutoff, or None). scores: of
     its particles, read if not given. For a subset: of the job its
-    particles come from (all of them, not those left). """
+    particles come from (all of them, not those left). compute: see
+    used_cutoff. """
     jobDir = job.extractionJobDir(job.project, jobDir)
     settings = job.settingsOf(jobDir)
     if scores is None:
         scores = job_particle_scores(job.project, jobDir)
-    used = used_cutoff(job, scores, settings)
+    used = used_cutoff(job, scores, settings, compute=compute)
     if used:
         settings.false_positives = used.get('false_positives')
         settings.min_score = used.get('min_score')

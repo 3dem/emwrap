@@ -335,6 +335,30 @@ class TestUsedCutoff(_Project):
         self.assertIsNone(sm.tomogram_noise(job, 'TS_01', s))
         c = sm.candidates(job, 'TS_01', s)
         self.assertEqual(sm.tomogram_noise(job, 'TS_01', s), (c.sigma, c.searchSpace))
+        # ... or found for it when asked (a job), and then kept
+        self.assertIsNone(sm.tomogram_noise(job, 'TS_02', s))
+        noise = sm.tomogram_noise(job, 'TS_02', s, compute=True)
+        self.assertIsNotNone(noise)
+        self.assertEqual(sm.tomogram_noise(job, 'TS_02', s), noise)
+        self.assertIsNone(sm.tomogram_noise(job, 'TS_09', s, compute=True))
+
+    def test_pytme_without_the_peaks(self):
+        # pyTME does not write the noise of a tomogram: it is the one of
+        # its peaks. A job finds them (compute), so its cut-off does not
+        # depend on the tomograms looked at before in the wizard
+        job = sm.PickingJob(self.project, 'PyTME/job002')
+        s = job.settings()
+        lowest = {}
+        for name in ('TS_01', 'TS_02'):
+            c = sm.candidates(job, name, s, cache=False)
+            lowest[name] = sm.cutoff_from_false_positives(200, c.searchSpace, c.sigma) + 2e-6
+        self._particles(lowest, jobDir='PyTME/job002')
+        self.assertIsNone(sm.used_settings(job, 'PyTME/job002')[1])
+        settings, used = sm.used_settings(job, 'PyTME/job002', compute=True)
+        self.assertEqual(used, {'false_positives': 200.0, 'tomograms': 2})
+        self.assertEqual(settings.false_positives, 200.0)
+        # Now they are known without it
+        self.assertEqual(sm.used_settings(job, 'PyTME/job002')[1], used)
 
     def test_as_the_params(self):
         # Without particles, or with all of them over the cut-off of the params

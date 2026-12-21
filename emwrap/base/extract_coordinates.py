@@ -251,12 +251,18 @@ class ExtractCoordinatesPipeline(PickingPipeline):
             raise Exception(f"emw-extract-coordinates: {' '.join(errors)}")
         # Without a cut-off: the one the picking job ran with, that its
         # particles show when it is not the one of its params
-        self.cutoffFromParticles = False
+        self.cutoffFromParticles, self.cutoffError = False, None
         if not any(str(args.get(k) or '').strip() for k in PickingJob.CUTOFF_KEYS):
+            # (the job finds the peaks of the tomograms whose noise is not
+            # known yet, so the answer does not depend on what was looked
+            # at before in the wizard)
+            if self.picking.program == PYTME:
+                self.log("Checking the cut-off the particles of the picking job show "
+                         "(the score maps not read yet are read, some seconds each).")
             try:
-                used = used_settings(self.picking, self.picking.jobDir)[1]
-            except Exception:
-                used = None
+                used = used_settings(self.picking, self.picking.jobDir, compute=True)[1]
+            except Exception as e:
+                used, self.cutoffError = None, str(e)
             if used:
                 self.settings.false_positives = used.get('false_positives')
                 self.settings.min_score = used.get('min_score')
@@ -332,6 +338,10 @@ class ExtractCoordinatesPipeline(PickingPipeline):
         self.log(f"Cut-off: {Color.green(s.cutoffText())}{source}; particle "
                  f"diameter: {s.diameter:g} A; at most {s.max_particles} particles "
                  f"per tomogram; {self.threads} threads")
+        if self.cutoffError:
+            self.log(Color.warn("The cut-off the particles of the picking job show "
+                                f"could not be checked ({self.cutoffError}): using "
+                                "the one of its params."))
         self.info['summary'] = {
             'picking_job': self.picking.jobDir, 'program': self.picking.program,
             'settings': s.asDict()}
