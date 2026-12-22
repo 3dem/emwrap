@@ -67,6 +67,7 @@ import threading
 import numpy as np
 
 from emtools.metadata import StarFile, RelionStar
+from emtools.image import Image
 
 from .job_star import read_job_params, job_star_path
 
@@ -175,14 +176,6 @@ def choice_bool(value):
     """ The value of a yes / no select with 'As the picking job' (None). """
     value = str('' if value is None else value).strip().lower()
     return None if value in ('', 'job', 'none') else _bool(value)
-
-
-def mrc_dims(path):
-    """ (X, Y, Z) of an MRC file, from its header. """
-    import mrcfile
-    with mrcfile.open(path, header_only=True, permissive=True) as mrc:
-        h = mrc.header
-        return int(h.nx), int(h.ny), int(h.nz)
 
 
 def job_dir_of(project, path):
@@ -418,7 +411,8 @@ class PickingJob:
         template = self.params.get('pytme.template' if self.program == PYTME
                                    else 'pytom.template')
         try:
-            return max(mrc_dims(self.join(template))) if template else None
+            return (max(Image.get_header(self.join(template)).dims)
+                    if template else None)
         except Exception:
             return None
 

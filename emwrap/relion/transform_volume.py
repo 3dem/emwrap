@@ -43,6 +43,7 @@ import mrcfile
 
 from emtools.utils import Color
 from emtools.jobs import Batch, Args
+from emtools.image import Image
 
 from .relion_base import RelionBasePipeline
 
@@ -74,11 +75,10 @@ def rescaled_size(size, angpix, requested_angpix):
 
 
 def read_header(volPath):
-    """ Return the dimensions (x, y, z) and the header pixel size (x). """
-    with mrcfile.open(volPath, permissive=True, header_only=True) as mrc:
-        h = mrc.header
-        dims = (int(h.nx), int(h.ny), int(h.nz))
-        return dims, round(float(mrc.voxel_size.x), 6)
+    """ Return the dimensions (x, y, z) and the header pixel size (x), 0 if
+    the header does not have it. """
+    header = Image.get_header(volPath)
+    return header.dims, header.pixel_size or 0.0
 
 
 class RelionTransformVolume(RelionBasePipeline):

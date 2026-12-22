@@ -39,6 +39,7 @@ import os
 import numpy as np
 
 from emtools.metadata import StarFile, RelionStar
+from emtools.image import Image
 
 from .config import ProcessingConfig
 from .job_form import JobValidationError
@@ -398,17 +399,14 @@ class ExportTomoParticlesWizard(Wizard):
 def read_volume_header(path):
     """ Dimensions [X, Y, Z] and voxel size (A, or None if unknown) of an
     MRC volume, from its header. """
-    import mrcfile
     try:
-        with mrcfile.mmap(path, mode='r', permissive=True) as mrc:
-            shape = mrc.data.shape
-            angpix = float(mrc.voxel_size.x)
+        # Checking the size: a truncated file is not a volume to show
+        header = Image.get_header(path, check_size=True)
     except Exception as e:
         raise WizardError(f"Could not read the volume {path}: {e}")
-    if len(shape) < 3:
-        raise WizardError(f"{path} is not a volume (dimensions: {shape}).")
-    zdim, ydim, xdim = shape[-3:]
-    return [int(xdim), int(ydim), int(zdim)], (angpix if angpix > 0 else None)
+    if len(header.shape) < 3:
+        raise WizardError(f"{path} is not a volume (dimensions: {header.shape}).")
+    return list(header.shape[-3:][::-1]), header.pixel_size
 
 
 class VolumeMaskWizard(Wizard):

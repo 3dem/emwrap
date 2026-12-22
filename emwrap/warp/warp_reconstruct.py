@@ -20,6 +20,7 @@ from collections import Counter
 from emtools.utils import FolderManager, Color
 from emtools.jobs import Args
 from emtools.metadata import StarFile, Table
+from emtools.image import Image
 
 from .warp import WarpBasePipeline
 from . import m_species
@@ -63,10 +64,8 @@ def input_pixel_size(rows, join=None):
         tomogram = getattr(row, 'rlnTomoReconstructedTomogram', None)
         if tomogram:
             try:
-                import mrcfile
                 path = join(tomogram) if join else tomogram
-                with mrcfile.open(path, header_only=True, permissive=True) as mrc:
-                    ps = round(float(mrc.voxel_size.x), 4)
+                ps = round(Image.get_header(path).pixel_size or 0, 4)
                 if ps > 0:
                     return ps
             except Exception:
