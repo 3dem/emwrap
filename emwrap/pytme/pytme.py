@@ -25,6 +25,7 @@ import threading
 from emtools.utils import FolderManager
 from emtools.jobs import Args
 from emtools.metadata import StarFile, Table
+from emtools.image import Image
 
 from emwrap.base import ProcessingPipeline
 
@@ -348,9 +349,7 @@ class PyTME:
         import numpy as np
 
         nTilts = len(batch['tilt_angles'])
-        with mrcfile.open(batch.join(template), header_only=True) as mrc:
-            h = mrc.header
-            dims = (int(h.nx), int(h.ny), int(h.nz))
+        dims = Image.get_header(batch.join(template)).dims
         if nTilts not in dims:
             return template, mask
 

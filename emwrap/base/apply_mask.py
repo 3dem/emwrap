@@ -75,6 +75,7 @@ import numpy as np
 
 from emtools.utils import Color
 from emtools.metadata import StarFile, Table, RelionStar
+from emtools.image import Image
 
 from emwrap.base.job_resources import count_job_cpus
 from emwrap.base.subset_ts import SubsetTsPipeline
@@ -211,8 +212,7 @@ def read_mask(path):
     if data is None or data.ndim != 3:
         raise MaskError(f"The mask {path} is not a volume "
                         f"(dimensions: {None if data is None else data.shape}).")
-    angpix = float(mrc.voxel_size.x)
-    return data, (angpix if angpix > 0 else None)
+    return data, Image.mrc_pixel_size(mrc)
 
 
 def flip_mask(data, flips):
@@ -331,12 +331,10 @@ def tomogram_dims(row, project):
     """ Dimensions (X, Y, Z voxels) of the reconstructed tomogram of a
     tomograms.star row: from its MRC header, or from rlnTomoSize* and the
     binning without the file. None if unknown. """
-    import mrcfile
     try:
         path = project.join(RelionStar.getTomogram(row._asdict()))
         if os.path.exists(path):
-            with mrcfile.mmap(path, mode='r', permissive=True) as mrc:
-                return list(mrc.data.shape[::-1])
+            return list(Image.get_header(path).shape[::-1])
     except Exception:
         pass
     if all(hasattr(row, f'rlnTomoSize{a}') for a in 'XYZ'):

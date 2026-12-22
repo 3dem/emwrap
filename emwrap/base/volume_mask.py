@@ -40,6 +40,8 @@ from collections import OrderedDict
 
 import numpy as np
 
+from emtools.image import Image
+
 PREVIEW_SIZE = 100  # Longest side of the downscaled map (px)
 _CACHE_SIZE = 4
 _cache = OrderedDict()
@@ -76,7 +78,7 @@ def load_binned_map(path, max_size=PREVIEW_SIZE):
         if vol.ndim != 3:
             raise ValueError(f"{path} is not a volume (shape {vol.shape}).")
         nz, ny, nx = vol.shape
-        angpix = float(mrc.voxel_size.x) or None
+        angpix = Image.mrc_pixel_size(mrc)
         f = max(1, math.ceil(max(nz, ny, nx) / max_size))
         bz, by, bx = (math.ceil(n / f) for n in (nz, ny, nx))
         out = np.zeros((bz, by, bx), dtype=np.float32)

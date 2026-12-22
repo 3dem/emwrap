@@ -796,18 +796,9 @@ class ProjectData(FolderManager):
     @staticmethod
     def _imageDims(imagePath):
         """ (x, y) of an MRC or TIFF/EER image from its header, or None. """
-        lower = imagePath.lower()
-        if not os.path.exists(imagePath):
-            return None
-        if lower.endswith(('.mrc', '.mrcs', '.st')):
-            import mrcfile
-            with mrcfile.open(imagePath, header_only=True, permissive=True) as mrc:
-                return int(mrc.header.nx), int(mrc.header.ny)
-        if lower.endswith(('.tif', '.tiff', '.eer')):
-            import tifffile
-            with tifffile.TiffFile(imagePath) as tif:
-                y, x = tif.pages[0].shape[:2]
-                return x, y
+        exts = ('.mrc', '.mrcs', '.st', '.tif', '.tiff', '.eer')
+        if os.path.exists(imagePath) and imagePath.lower().endswith(exts):
+            return Image.get_header(imagePath).dims[:2]
         return None
 
     # Number of pages of the page tree root (/Type /Pages ... /Count N)
